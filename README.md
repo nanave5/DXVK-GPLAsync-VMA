@@ -3,23 +3,28 @@
 Experimento de alocação para o DXVK GPLAsync 2.4.1-1. A base é o
 [DXVK v2.4.1](https://github.com/doitsujin/dxvk/tree/v2.4.1) com os
 [patches da release do Ph42oN](https://gitlab.com/Ph42oN/dxvk-gplasync/-/tags/v2.4.1-1).
-O código do VMA 3.1.0 e sua licença MIT estão em `include/vma/`.
+O código do VMA 3.4.0 e sua licença MIT estão em `include/vma/`.
 As quatro dependências da árvore original já estão incluídas.
 
 ## Testar o VMA
 
-O alocador original continua sendo o padrão. Para testar o VMA, adicione a
-seguinte opção ao `dxvk.conf` do jogo.
+O VMA está ativo por padrão para a memória Vulkan alocada pelo DXVK.
+Ele cobre buffers, imagens, recursos compartilhados e páginas e metadados
+sparse. Os recursos recebidos prontos de outras APIs e do swapchain
+continuam com a memória do componente que os criou.
+
+Para usar o alocador original durante um teste, coloque a seguinte opção no
+`dxvk.conf` do jogo.
 
 ```ini
-dxvk.enableVmaTextures = True
+dxvk.enableVma = False
 ```
 
-A opção cobre texturas 2D D3D11 amostradas, sem compartilhamento, acesso
-direto pela CPU ou MSAA. O VMA é usado para alocar e vincular memória dessas
-imagens. Se essa alocação ou vinculação falhar, o DXVK tenta seu caminho
-original. O log registra a ativação, a primeira falha e, no encerramento
-normal, quantas texturas usaram o VMA e quantas voltaram ao alocador original.
+Se o VMA falhar ao inicializar, alocar ou vincular memória, o DXVK tenta
+seu caminho original. O log registra a ativação, a primeira falha e o
+total de alocações VMA e de retornos ao alocador original no encerramento
+normal. A opção antiga `dxvk.enableVmaTextures` ainda é lida se
+`dxvk.enableVma` estiver ausente.
 
 Para comparar, execute a mesma cena com `True` e `False`, mantendo a versão
 do Turnip e as configurações do jogo. Use `DXVK_HUD=memory,frametimes` para

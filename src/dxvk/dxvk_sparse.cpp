@@ -153,7 +153,7 @@ namespace dxvk {
     DxvkMemoryProperties memoryProperties = { };
     memoryProperties.flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 
-    DxvkMemory memory = m_memory->alloc(memoryRequirements,
+    DxvkMemory memory = m_memory->allocSparse(memoryRequirements,
       memoryProperties, DxvkMemoryFlag::GpuReadable);
 
     return new DxvkSparsePage(std::move(memory));

@@ -15,8 +15,8 @@ namespace dxvk {
     /// Enable state cache
     bool enableStateCache;
 
-    /// Route ordinary D3D11 textures through the experimental VMA pool
-    bool enableVmaTextures = false;
+    /// Use VMA for Vulkan memory owned by DXVK
+    bool enableVma = true;
 
     /// Number of compiler threads
     /// when using the state cache

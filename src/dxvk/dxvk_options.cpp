@@ -15,7 +15,8 @@ namespace dxvk {
     
     enableDebugUtils      = config.getOption<bool>    ("dxvk.enableDebugUtils",       false);
     enableStateCache      = config.getOption<bool>    ("dxvk.enableStateCache",       true);
-    enableVmaTextures     = config.getOption<bool>    ("dxvk.enableVmaTextures",      false);
+    enableVma             = config.getOption<bool>    ("dxvk.enableVma",
+      config.getOption<bool>("dxvk.enableVmaTextures", true));
     numCompilerThreads    = config.getOption<int32_t> ("dxvk.numCompilerThreads",     0);
     enableGraphicsPipelineLibrary = config.getOption<Tristate>("dxvk.enableGraphicsPipelineLibrary", Tristate::Auto);
     trackPipelineLifetime = config.getOption<Tristate>("dxvk.trackPipelineLifetime",  Tristate::Auto);

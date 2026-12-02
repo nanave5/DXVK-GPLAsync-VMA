@@ -211,58 +211,20 @@ namespace dxvk {
 
     determineBufferUsageFlagsPerMemoryType();
 
-    if (device->config().enableVmaTextures)
+    if (device->config().enableVma)
       initVma();
   }
   
   
   DxvkMemoryAllocator::~DxvkMemoryAllocator() {
     if (m_vma) {
-      Logger::info(str::format("DXVK VMA: texture allocations=", m_vmaTextureAllocations,
-        ", fallbacks=", m_vmaTextureFallbacks));
+      Logger::info(str::format("DXVK VMA: allocations=", m_vmaAllocations,
+        ", fallbacks=", m_vmaFallbacks));
       vmaDestroyAllocator(m_vma);
     }
   }
 
 
-  DxvkMemory DxvkMemoryAllocator::bindVmaTexture(VkImage image) {
-    if (!m_vma)
-      return DxvkMemory();
-
-    std::lock_guard<dxvk::mutex> lock(m_mutex);
-
-    VmaAllocationCreateInfo createInfo = { };
-    createInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
-
-    VmaAllocation allocation = nullptr;
-    VmaAllocationInfo info = { };
-    VkResult result = vmaAllocateMemoryForImage(m_vma, image, &createInfo, &allocation, &info);
-
-    if (result == VK_SUCCESS) {
-      result = vmaBindImageMemory(m_vma, allocation, image);
-
-      if (result == VK_SUCCESS) {
-        auto* type = &m_memTypes[info.memoryType];
-        DxvkMemory memory(this, nullptr, type, VK_NULL_HANDLE,
-          info.deviceMemory, info.offset, info.size, nullptr);
-        memory.m_vmaAllocation = allocation;
-        type->heap->stats.memoryUsed += info.size;
-        m_device->notifyMemoryUse(type->heapId, info.size);
-        m_vmaTextureAllocations += 1;
-        return memory;
-      }
-
-      vmaFreeMemory(m_vma, allocation);
-    }
-
-    if (++m_vmaTextureFallbacks == 1)
-      Logger::warn(str::format("DXVK VMA: texture allocation or bind failed (",
-        result, "), falling back to the DXVK allocator"));
-
-    return DxvkMemory();
-  }
-  
-  
   DxvkMemory DxvkMemoryAllocator::alloc(
           DxvkMemoryRequirements            req,
           DxvkMemoryProperties              info,

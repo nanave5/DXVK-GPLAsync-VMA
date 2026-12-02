@@ -107,25 +107,6 @@ namespace dxvk {
     
     DxvkBufferHandle handle;
 
-    // Query memory requirements and whether to use a dedicated allocation
-    DxvkMemoryRequirements memoryRequirements = { };
-    memoryRequirements.tiling = VK_IMAGE_TILING_LINEAR;
-    memoryRequirements.dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
-    memoryRequirements.core = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &memoryRequirements.dedicated };
-
-    m_memAlloc->getBufferMemoryRequirements(info, memoryRequirements.core);
-
-    // Fill in desired memory properties
-    DxvkMemoryProperties memoryProperties = { };
-    memoryProperties.flags = m_memFlags;
-
-    if (memoryRequirements.dedicated.prefersDedicatedAllocation) {
-      handle.buffer = createBuffer(info);
-
-      memoryProperties.dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
-      memoryProperties.dedicated.buffer = handle.buffer;
-    }
-
     // Use high memory priority for GPU-writable resources
     bool isGpuWritable = (m_info.access & (
       VK_ACCESS_SHADER_WRITE_BIT |
@@ -143,19 +124,57 @@ namespace dxvk {
      && (m_info.usage & VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
       hints.set(DxvkMemoryFlag::Transient);
 
-    handle.memory = m_memAlloc->alloc(memoryRequirements, memoryProperties, hints);
+    try {
+      if (m_memAlloc->usesVma()) {
+        handle.buffer = createBuffer(info);
+        handle.memory = m_memAlloc->bindVmaResource(handle.buffer, VK_NULL_HANDLE, m_memFlags, hints);
+      }
 
-    if (!handle.buffer && (!handle.memory.buffer() || (handle.memory.getBufferUsage() & info.usage) != info.usage))
-      handle.buffer = createBuffer(info);
+      if (!handle.memory) {
+        DxvkMemoryRequirements memoryRequirements = { };
+        memoryRequirements.tiling = VK_IMAGE_TILING_LINEAR;
+        memoryRequirements.dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+        memoryRequirements.core = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &memoryRequirements.dedicated };
 
-    if (handle.buffer) {
-      if (m_vkd->vkBindBufferMemory(m_vkd->device(), handle.buffer,
-          handle.memory.memory(), handle.memory.offset()) != VK_SUCCESS)
-        throw DxvkError("DxvkBuffer: Failed to bind device memory");
-    } else {
-      handle.buffer = handle.memory.buffer();
+        if (handle.buffer) {
+          VkBufferMemoryRequirementsInfo2 query = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2 };
+          query.buffer = handle.buffer;
+          m_vkd->vkGetBufferMemoryRequirements2(m_vkd->device(), &query, &memoryRequirements.core);
+        } else {
+          m_memAlloc->getBufferMemoryRequirements(info, memoryRequirements.core);
+        }
+
+        DxvkMemoryProperties memoryProperties = { };
+        memoryProperties.flags = m_memFlags;
+
+        if (memoryRequirements.dedicated.prefersDedicatedAllocation
+         || memoryRequirements.dedicated.requiresDedicatedAllocation) {
+          if (!handle.buffer)
+            handle.buffer = createBuffer(info);
+
+          memoryProperties.dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO };
+          memoryProperties.dedicated.buffer = handle.buffer;
+        }
+
+        handle.memory = m_memAlloc->alloc(memoryRequirements, memoryProperties, hints);
+
+        if (!handle.buffer && (!handle.memory.buffer() || (handle.memory.getBufferUsage() & info.usage) != info.usage))
+          handle.buffer = createBuffer(info);
+
+        if (handle.buffer) {
+          if (m_vkd->vkBindBufferMemory(m_vkd->device(), handle.buffer,
+              handle.memory.memory(), handle.memory.offset()) != VK_SUCCESS)
+            throw DxvkError("DxvkBuffer: Failed to bind device memory");
+        } else {
+          handle.buffer = handle.memory.buffer();
+        }
+      }
+    } catch (...) {
+      if (handle.buffer && handle.buffer != handle.memory.buffer())
+        m_vkd->vkDestroyBuffer(m_vkd->device(), handle.buffer, nullptr);
+      throw;
     }
-    
+
     if (clear && (m_memFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
       std::memset(handle.memory.mapPtr(0), 0, info.size);
 

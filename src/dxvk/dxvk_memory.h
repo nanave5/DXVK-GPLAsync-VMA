@@ -4,6 +4,7 @@
 
 struct VmaAllocator_T;
 struct VmaAllocation_T;
+struct VmaAllocationInfo;
 
 namespace dxvk {
   
@@ -369,9 +370,29 @@ namespace dxvk {
             DxvkMemoryProperties              info,
             DxvkMemoryFlags                   hints);
 
-    // Returns an empty slice if the experimental allocator is unavailable
-    // or cannot allocate and bind memory for this texture.
-    DxvkMemory bindVmaTexture(VkImage image);
+    // Sparse bindings use memory ranges without a single owning resource.
+    DxvkMemory allocSparse(
+      const DxvkMemoryRequirements& req,
+      const DxvkMemoryProperties&   info,
+            DxvkMemoryFlags         hints);
+
+    bool usesVma() const {
+      return m_vma != nullptr;
+    }
+
+    // An empty slice leaves the caller free to use the original allocator.
+    DxvkMemory bindVmaResource(
+      VkBuffer              buffer,
+      VkImage               image,
+      VkMemoryPropertyFlags flags,
+      DxvkMemoryFlags       hints);
+
+    DxvkMemory createVmaSharedImage(
+      const VkImageCreateInfo&   info,
+      const DxvkSharedHandleInfo& sharing,
+            VkMemoryPropertyFlags flags,
+            DxvkMemoryFlags       hints,
+            VkImage&              image);
     
     /**
      * \brief Queries memory stats
@@ -421,10 +442,15 @@ namespace dxvk {
     uint32_t m_sparseMemoryTypes = 0u;
 
     VmaAllocator_T* m_vma = nullptr;
-    uint64_t m_vmaTextureAllocations = 0;
-    uint64_t m_vmaTextureFallbacks = 0;
+    uint64_t m_vmaAllocations = 0;
+    uint64_t m_vmaFallbacks = 0;
 
     void initVma();
+
+    DxvkMemory finishVmaAllocation(
+            VkResult           status,
+            VmaAllocation_T*   allocation,
+      const VmaAllocationInfo& info);
 
     static void VKAPI_PTR onVmaAllocate(
       VmaAllocator_T*, uint32_t type, VkDeviceMemory, VkDeviceSize size, void* user);

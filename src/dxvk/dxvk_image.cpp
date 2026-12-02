@@ -42,6 +42,26 @@ namespace dxvk {
     if ((m_shared = canShareImage(info, createInfo.sharing)))
       externalInfo.pNext = std::exchange(info.pNext, &externalInfo);
 
+    bool isGpuWritable = (m_info.access & (
+      VK_ACCESS_SHADER_WRITE_BIT                  |
+      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT         |
+      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT        |
+      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+      VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
+
+    DxvkMemoryFlags hints(DxvkMemoryFlag::GpuReadable);
+
+    if (isGpuWritable)
+      hints.set(DxvkMemoryFlag::GpuWritable);
+
+    if (m_shared) {
+      m_image.memory = memAlloc.createVmaSharedImage(info, createInfo.sharing,
+        m_memFlags, hints, m_image.image);
+
+      if (m_image.memory)
+        return;
+    }
+
     if (m_vkd->vkCreateImage(m_vkd->device(), &info, nullptr, &m_image.image)) {
       throw DxvkError(str::format(
         "DxvkImage: Failed to create image:",
@@ -61,18 +81,14 @@ namespace dxvk {
     VkImageMemoryRequirementsInfo2 memoryRequirementInfo = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 };
     memoryRequirementInfo.image = m_image.image;
 
-    if (createInfo.useVma
-     && createInfo.sharing.mode == DxvkSharedHandleMode::None
-     && !(info.flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)
-     && info.tiling == VK_IMAGE_TILING_OPTIMAL
-     && memFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
-      m_image.memory = memAlloc.bindVmaTexture(m_image.image);
-
-      if (m_image.memory)
-        return;
-    }
-
     if (!(info.flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) {
+      if (!m_shared) {
+        m_image.memory = memAlloc.bindVmaResource(VK_NULL_HANDLE, m_image.image, m_memFlags, hints);
+
+        if (m_image.memory)
+          return;
+      }
+
       // Get memory requirements for the image and ask driver
       // whether we need to use a dedicated allocation.
       DxvkMemoryRequirements memoryRequirements = { };
@@ -108,19 +124,6 @@ namespace dxvk {
         memoryProperties.dedicated.image = m_image.image;
       }
 
-      // Use high memory priority for GPU-writable resources
-      bool isGpuWritable = (m_info.access & (
-        VK_ACCESS_SHADER_WRITE_BIT                  |
-        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT         |
-        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT        |
-        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
-
-      DxvkMemoryFlags hints(DxvkMemoryFlag::GpuReadable);
-
-      if (isGpuWritable)
-        hints.set(DxvkMemoryFlag::GpuWritable);
-
       try {
         m_image.memory = memAlloc.alloc(memoryRequirements, memoryProperties, hints);
 
@@ -155,7 +158,7 @@ namespace dxvk {
         core.size      = SparseMemoryPageSize * properties.metadataPageCount;
         core.alignment = SparseMemoryPageSize;
 
-        m_image.memory = memAlloc.alloc(memoryRequirements,
+        m_image.memory = memAlloc.allocSparse(memoryRequirements,
           memoryProperties, DxvkMemoryFlag::GpuReadable);
       }
     }
