@@ -1,6 +1,7 @@
 #include "wire.h"
 #include "pe.h"
 #include "devops.h"
+#include "batch.h"
 #include <cassert>
 #include <vector>
 #include <cstdio>
@@ -11,7 +12,7 @@ int main(int argc,char** argv){
   Request q; q.op=Hello;q.serial=1;assert(valid(q));q.serial=0;assert(!valid(q));q.serial=1;q.op=LastOp;assert(!valid(q));q.op=Count;
   q.bytes=MaxPayload;assert(valid(q));q.bytes=MaxPayload+1;assert(!valid(q));q.bytes=0;
   assert(vertexCount(4,2)==6&&vertexCount(5,2)==4&&vertexCount(99,1)==0);
-  assert(Version==4&&sizeof(RectPair)==36);
+  assert(Version==5&&sizeof(RectPair)==36);
   assert(indexedBytes(4,1,3,20,2)==66);
   assert(indexedBytes(4,1,3,20,4)==72);
   assert(!indexedBytes(4,1,3,20,1));
@@ -42,6 +43,18 @@ int main(int argc,char** argv){
   uint32_t ps[]={0xffff0300,0x0001fffe,123,0x0000ffff};assert(shaderTokenCount(ps,4,4)==4);
   assert(validDeviceMethod(DevCall,M_SetFVF)&&!validDeviceMethod(DevGet,M_SetFVF));
   assert(validDeviceMethod(DevData,M_SetTransform)&&!validDeviceMethod(DevCall,M_SetTransform));
+  // Mixed payload and status-only commands retain order and reject malformed batches.
+  std::vector<uint8_t> batch;
+  auto append=[&](BatchEntry e,const void* payload){auto at=batch.size();batch.resize(at+sizeof(e)+batchPadded(e.bytes));std::memcpy(batch.data()+at,&e,sizeof(e));if(e.bytes)std::memcpy(batch.data()+at+sizeof(e),payload,e.bytes);};
+  BatchEntry state{};state.op=DevCall;state.args[0]=M_SetFVF;state.args[1]=0x44;append(state,nullptr);
+  BatchEntry constant{};constant.op=DevData;constant.args[0]=M_SetPixelShaderConstantF;constant.args[2]=1;constant.bytes=16;float c[]={1,2,3,4};append(constant,c);
+  assert(validateBatch({batch.data(),batch.size()},2));
+  uint32_t visited=0;assert(walkBatch({batch.data(),batch.size()},2,[&](uint32_t i,const BatchEntry& e,PayloadView v){assert(i==visited++);if(i==0){assert(e.args[1]==0x44&&v.empty());}else assert(v.size()==16&&!std::memcmp(v.data(),c,16));return true;}));assert(visited==2);
+  for(size_t n=0;n<batch.size();n++)assert(!validateBatch({batch.data(),n},2));
+  assert(!validateBatch({batch.data(),batch.size()},0)&&!validateBatch({batch.data(),batch.size()},1)&&!validateBatch({batch.data(),batch.size()},3));
+  auto corrupt=batch;uint32_t bad=Batch;std::memcpy(corrupt.data(),&bad,4);assert(!validateBatch({corrupt.data(),corrupt.size()},2));
+  bad=0xffffffff;std::memcpy(corrupt.data()+sizeof(BatchEntry)+offsetof(BatchEntry,bytes),&bad,4);assert(!validateBatch({corrupt.data(),corrupt.size()},2));
+  assert(!batchable(ResRelease,0)&&!batchable(DevGet,M_GetFVF)&&!batchable(DevPresent,0)&&!batchable(DevCall,M_EndScene));
   PresentParams pp{};pp.width=640;pp.height=480;pp.window=0x1234;assert(pp.width==640&&sizeof(pp)==56);
   Response r;r.serial=q.serial;assert(valid(q,r));uint32_t v=0;assert(!get(r,v));put(r,uint32_t(7));assert(get(r,v)&&v==7);r.serial++;assert(!valid(q,r));r.serial=q.serial;r.size=2049;assert(!valid(q,r));
   AdapterId a{};a.vendor=0x5143;a.versionHigh=0xffffffff;std::strcpy(a.description,"Adreno");put(r,a);AdapterId b{};assert(valid(q,r)&&get(r,b)&&!std::memcmp(&a,&b,sizeof(a)));

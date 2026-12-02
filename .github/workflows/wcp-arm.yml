@@ -61,6 +61,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.mode == 'arm64ec'
         with:
-          name: DXVK-Opt7-Hybrid-Stage4-Experimental-NOT-WCP
+          name: DXVK-Opt7-Hybrid-Stage5-Experimental-NOT-WCP
           path: ${{ runner.temp }}/opt7-hybrid/
           if-no-files-found: error

@@ -38,6 +38,7 @@ public:
   Device(Bridge& bridge,IDirect3D9* p,D3DDEVICE_CREATION_PARAMETERS c,bool ex):b(bridge),parent(p),creation(c),extended(ex){parent->AddRef();}
   ~Device(){b.status(DevRelease,{});parent->Release();}
   Bridge& bridge(){return b;}
+  HRESULT getContainer(uint32_t kind,uint32_t id,REFIID iid,void** out);
   HRESULT swapBackBuffer(uint32_t id,uint32_t index,D3DBACKBUFFER_TYPE type,IDirect3DSurface9** out){return remoteObject(6,SurfaceGet,{4,id,index,uint32_t(type)},out);}
   HRESULT cubeSurface(uint32_t id,uint32_t face,uint32_t level,IDirect3DSurface9** out){return remoteObject(6,SurfaceGet,{5,id,face,level},out);}
   HRESULT volumeLevel(uint32_t id,uint32_t level,IDirect3DVolume9** out){return remoteObject(13,VolumeGet,{id,level},out);}

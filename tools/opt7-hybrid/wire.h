@@ -6,11 +6,11 @@
 
 namespace hybrid {
 constexpr uint32_t Magic = 0x374b5644; // DVK7, little endian
-constexpr uint32_t Version = 4;
+constexpr uint32_t Version = 5;
 enum Op : uint32_t { Hello=1, Count, Identifier, ModeCount, EnumMode, DisplayMode,
   DeviceType, DeviceFormat, MultiSample, DepthMatch, FormatConversion, Caps, Stop, DevCreate, DevRelease, DevReset, DevPresent, DevClear, DevDrawUP,
   ResCreate, ResRelease, ResUpload, ResBind, ShaderCreate, ShaderBind,
-  DevCall, DevGet, DevData, TexCreate, TexInfo, TexUpload, TexBind, TexUpdate, SurfaceCreate, SurfaceGet, SurfaceBind, SurfaceAction, SurfaceLock, SurfaceUnlock, DeclCreate, DeclGet, DeclBind, BlockCreate, BlockAction, QueryCreate, QueryAction, IndexedUP, SwapCreate, SwapGet, SwapAction, ExtraTexCreate, ExtraTexInfo, VolumeGet, VolumeInfo, VolumeLock, VolumeUnlock, ConstantGet, BufferLock, BufferUnlock, ApiEx, DeviceEx, DeviceExtra, BoundGet, ObjectInfo, LastOp };
+  DevCall, DevGet, DevData, TexCreate, TexInfo, TexUpload, TexBind, TexUpdate, SurfaceCreate, SurfaceGet, SurfaceBind, SurfaceAction, SurfaceLock, SurfaceUnlock, DeclCreate, DeclGet, DeclBind, BlockCreate, BlockAction, QueryCreate, QueryAction, IndexedUP, SwapCreate, SwapGet, SwapAction, ExtraTexCreate, ExtraTexInfo, VolumeGet, VolumeInfo, VolumeLock, VolumeUnlock, ConstantGet, BufferLock, BufferUnlock, ApiEx, DeviceEx, DeviceExtra, BoundGet, ObjectInfo, ContainerGet, Batch, LastOp };
 constexpr uint32_t MaxPayload=16u*1024u*1024u;
 struct PayloadView { const uint8_t* ptr; size_t bytes; const uint8_t* data() const {return ptr;} size_t size() const {return bytes;} bool empty() const {return !bytes;} };
 enum ExApi : uint32_t { ExModeCount, ExEnumMode, ExDisplayMode, ExLuid };

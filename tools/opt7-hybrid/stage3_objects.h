@@ -30,7 +30,7 @@ public:
   DWORD STDMETHODCALLTYPE GetPriority() override{DWORD v=0;rpc().value(SurfaceAction,{6,id},&v);return v;}
   void STDMETHODCALLTYPE PreLoad() override{rpc().status(SurfaceAction,{7,id});}
   D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override{return D3DRTYPE_SURFACE;}
-  HRESULT STDMETHODCALLTYPE GetContainer(REFIID,void** out) override{if(out)*out=nullptr;return E_NOTIMPL;}
+  HRESULT STDMETHODCALLTYPE GetContainer(REFIID iid,void** out) override{return d->getContainer(6,id,iid,out);}
   HRESULT STDMETHODCALLTYPE GetDesc(D3DSURFACE_DESC* out) override{return rpc().value(SurfaceAction,{8,id},out);}
   HRESULT STDMETHODCALLTYPE LockRect(D3DLOCKED_RECT* out,const RECT* rect,DWORD fl) override{
     if(!out)return D3DERR_INVALIDCALL;*out={};if(locked)return D3DERR_INVALIDCALL;
@@ -83,7 +83,7 @@ public:
   using RemoteProxy::RemoteProxy;
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID q,void** out) override{return queryProxy(iid_swap,q,out,static_cast<IDirect3DSwapChain9*>(this));}
   HRESULT STDMETHODCALLTYPE Present(const RECT* src,const RECT* dst,HWND window,const RGNDATA* dirty,DWORD flags) override{
-    if(src||dst||window||dirty)return E_NOTIMPL;return rpc().status(SwapAction,{id,1,flags});
+    if(window||dirty)return E_NOTIMPL;RectPair p{};if(src){std::memcpy(p.src,src,sizeof(*src));p.mask|=1;}if(dst){std::memcpy(p.dst,dst,sizeof(*dst));p.mask|=2;}return rpc().data(SwapAction,{id,1,flags},&p,sizeof(p));
   }
   HRESULT STDMETHODCALLTYPE GetFrontBufferData(IDirect3DSurface9* out) override{uint32_t s=0;if(!out||!d->lookup(out,6,s))return D3DERR_INVALIDCALL;return rpc().status(SwapAction,{id,2,s});}
   HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT index,D3DBACKBUFFER_TYPE type,IDirect3DSurface9** out) override{return d->swapBackBuffer(id,index,type,out);}

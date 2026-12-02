@@ -5,6 +5,7 @@
 #include "pe.h"
 #include "params.h"
 #include "devops.h"
+#include "batch.h"
 #include <vector>
 #include <unordered_map>
 #include <memory>
@@ -67,7 +68,7 @@ struct NativeDevice {
     if(!d)return D3DERR_INVALIDCALL;
     switch(q.op){
     case DevReset:{if(payload.size()!=sizeof(PresentParams))return D3DERR_INVALIDCALL;PresentParams pp{};std::memcpy(&pp,payload.data(),sizeof(pp));if(!pp.windowed||(pp.window&&pp.window!=uint32_t(uintptr_t(parent))))return D3DERR_INVALIDCALL;if(!resize())return D3DERR_DEVICELOST;auto v=unpackParams(pp);v.hDeviceWindow=child;auto hr=d->Reset(&v);if(SUCCEEDED(hr)){auto result=packParams(v);result.window=uint32_t(uintptr_t(parent));put(r,result);}return hr;}
-    case DevPresent: if(!resize())return D3DERR_DEVICELOST;return d->Present(nullptr,nullptr,nullptr,nullptr);
+    case DevPresent:{RectPair p{};if(payload.size()!=sizeof(p))return D3DERR_INVALIDCALL;std::memcpy(&p,payload.data(),sizeof(p));if(p.mask>3)return D3DERR_INVALIDCALL;if(!resize())return D3DERR_DEVICELOST;RECT src{},dst{};std::memcpy(&src,p.src,sizeof(src));std::memcpy(&dst,p.dst,sizeof(dst));return d->Present(p.mask&1?&src:nullptr,p.mask&2?&dst:nullptr,nullptr,nullptr);}
     case DevClear:{if(payload.size()!=uint64_t(a[0])*sizeof(D3DRECT))return D3DERR_INVALIDCALL;float z;std::memcpy(&z,&a[3],4);return d->Clear(a[0],a[0]?reinterpret_cast<const D3DRECT*>(payload.data()):nullptr,a[1],a[2],z,a[4]);}
     case DevDrawUP:{auto n=vertexCount(a[0],a[1]);if(!n||!a[2]||n>MaxPayload/a[2]||payload.size()!=n*a[2])return D3DERR_INVALIDCALL;return d->DrawPrimitiveUP(D3DPRIMITIVETYPE(a[0]),a[1],payload.data(),a[2]);}
     case ResCreate:{
@@ -109,6 +110,26 @@ struct NativeDevice {
     case ShaderBind:{if(a[0]==3){auto* v=obj<IDirect3DVertexShader9>(3,a[1]);if(a[1]&&!v)return D3DERR_INVALIDCALL;return d->SetVertexShader(v);}if(a[0]==4){auto* v=obj<IDirect3DPixelShader9>(4,a[1]);if(a[1]&&!v)return D3DERR_INVALIDCALL;return d->SetPixelShader(v);}return D3DERR_INVALIDCALL;}
     #include "stage3_dispatch.inc"
     #include "stage4_dispatch.inc"
+    case ContainerGet:{
+      if(payload.size()!=sizeof(GUID))return D3DERR_INVALIDCALL;
+      GUID iid{};std::memcpy(&iid,payload.data(),sizeof(iid));void* returned=nullptr;HRESULT hr;
+      if(a[0]==6){auto* s=obj<IDirect3DSurface9>(6,a[1]);if(!s)return D3DERR_INVALIDCALL;hr=s->GetContainer(iid,&returned);}
+      else if(a[0]==13){auto* v=obj<IDirect3DVolume9>(13,a[1]);if(!v)return D3DERR_INVALIDCALL;hr=v->GetContainer(iid,&returned);}
+      else return D3DERR_INVALIDCALL;
+      if(FAILED(hr))return hr;if(!returned)return E_FAIL;
+      auto* u=static_cast<IUnknown*>(returned);BoundResult result{};
+      IDirect3DDevice9* dev=nullptr;
+      if(SUCCEEDED(u->QueryInterface(__uuidof(IDirect3DDevice9),reinterpret_cast<void**>(&dev)))){
+        bool same=dev==d;if(dev)dev->Release();u->Release();if(!same)return E_NOTIMPL;result.kind=14;put(r,result);return S_OK;
+      }
+      IUnknown* canonical=nullptr;
+      auto query=[&](auto* type,REFIID typeId,uint32_t kind){using T=std::remove_pointer_t<decltype(type)>;T* v=nullptr;
+        if(canonical)return;if(SUCCEEDED(u->QueryInterface(typeId,reinterpret_cast<void**>(&v)))&&v){canonical=v;result.kind=kind;}};
+      query(static_cast<IDirect3DTexture9*>(nullptr),__uuidof(IDirect3DTexture9),5);query(static_cast<IDirect3DCubeTexture9*>(nullptr),__uuidof(IDirect3DCubeTexture9),11);
+      query(static_cast<IDirect3DVolumeTexture9*>(nullptr),__uuidof(IDirect3DVolumeTexture9),12);query(static_cast<IDirect3DSwapChain9*>(nullptr),__uuidof(IDirect3DSwapChain9),10);
+      u->Release();if(!canonical)return E_NOINTERFACE;
+      hr=add(result.kind,canonical,0,r);if(FAILED(hr)||!get(r,result.id))return FAILED(hr)?hr:E_FAIL;put(r,result);return S_OK;
+    }
     case DevCall:case DevGet:case DevData:
       if(q.op!=DevData&&!payload.empty())return D3DERR_INVALIDCALL;
       if(q.op==DevGet&&a[0]==0xffffffffu){put(r,uint32_t(d->GetAvailableTextureMem()));return S_OK;}
@@ -165,6 +186,14 @@ int main(int argc,char** argv) {
         case ExDisplayMode:{D3DDISPLAYROTATION rotation{};hr=apiEx->GetAdapterDisplayModeEx(a[1],&mode,&rotation);if(SUCCEEDED(hr)){DisplayModeResult v{};static_assert(sizeof(v.mode)==sizeof(mode));std::memcpy(v.mode,&mode,sizeof(mode));v.rotation=uint32_t(rotation);put(r,v);}break;}
         case ExLuid:{LUID v{};hr=apiEx->GetAdapterLUID(a[1],&v);if(SUCCEEDED(hr))put(r,v);break;}
         default:hr=D3DERR_INVALIDCALL;}break;}
+      case Batch:{
+        if(!validateBatch(payload,a[0])){hr=D3DERR_INVALIDCALL;break;}
+        BatchResult result{0,UINT32_MAX};
+        walkBatch(payload,a[0],[&](uint32_t index,const BatchEntry& e,PayloadView bytes){
+          Request command;command.op=e.op;command.bytes=e.bytes;std::memcpy(command.args,e.args,sizeof(e.args));Response ignored;
+          try{hr=device.dispatch(d3d,command,bytes,ignored,map.p);}catch(const std::bad_alloc&){hr=E_OUTOFMEMORY;}
+          if(FAILED(hr)){result.failedIndex=index;return false;}++result.executed;return true;
+        });put(r,result);break;}
       case Stop: break;
       default: if(q.op==DevCreate&&a[4]!=uint32_t(extended)){hr=D3DERR_INVALIDCALL;break;}try{hr=device.dispatch(d3d,q,payload,r,map.p);}catch(const std::bad_alloc&){hr=E_OUTOFMEMORY;} break;
     }

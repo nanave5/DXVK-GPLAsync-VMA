@@ -45,7 +45,7 @@ public:
   HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,const void*,DWORD,DWORD) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,void*,DWORD*) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override{return E_NOTIMPL;}
-  HRESULT STDMETHODCALLTYPE GetContainer(REFIID,void** out) override{if(out)*out=nullptr;return E_NOTIMPL;}
+  HRESULT STDMETHODCALLTYPE GetContainer(REFIID iid,void** out) override{return d->getContainer(13,id,iid,out);}
   HRESULT STDMETHODCALLTYPE GetDesc(D3DVOLUME_DESC* out) override{return rpc().value(VolumeInfo,{id},out);}
   HRESULT STDMETHODCALLTYPE LockBox(D3DLOCKED_BOX* out,const D3DBOX* box,DWORD f) override{
     if(!out)return D3DERR_INVALIDCALL;*out={};if(locked)return D3DERR_INVALIDCALL;if(box)return E_NOTIMPL;

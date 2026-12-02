@@ -78,8 +78,8 @@
     case SwapCreate:{if(payload.size()!=sizeof(PresentParams))return D3DERR_INVALIDCALL;PresentParams pp{};std::memcpy(&pp,payload.data(),sizeof(pp));if(!pp.windowed||(pp.window&&pp.window!=uint32_t(uintptr_t(parent))))return E_NOTIMPL;auto params=unpackParams(pp);params.hDeviceWindow=child;
       IDirect3DSwapChain9* v=nullptr;auto hr=d->CreateAdditionalSwapChain(&params,&v);if(FAILED(hr))return hr;return add(10,v,0,r);}
     case SwapGet:{if(!payload.empty())return D3DERR_INVALIDCALL;IDirect3DSwapChain9* v=nullptr;auto hr=d->GetSwapChain(a[0],&v);if(FAILED(hr))return hr;return add(10,v,0,r);}
-    case SwapAction:{if(!payload.empty())return D3DERR_INVALIDCALL;if(!a[0]&&!a[1]){put(r,uint32_t(d->GetNumberOfSwapChains()));return S_OK;}auto* v=obj<IDirect3DSwapChain9>(10,a[0]);if(!v)return D3DERR_INVALIDCALL;
-      switch(a[1]){case 1:if(!resize())return D3DERR_DEVICELOST;return v->Present(nullptr,nullptr,nullptr,nullptr,a[2]);case 2:{auto* s=obj<IDirect3DSurface9>(6,a[2]);return s?v->GetFrontBufferData(s):D3DERR_INVALIDCALL;}
+    case SwapAction:{if(a[1]!=1&&!payload.empty())return D3DERR_INVALIDCALL;if(!a[0]&&!a[1]){put(r,uint32_t(d->GetNumberOfSwapChains()));return S_OK;}auto* v=obj<IDirect3DSwapChain9>(10,a[0]);if(!v)return D3DERR_INVALIDCALL;
+      switch(a[1]){case 1:{RectPair p{};if(payload.size()!=sizeof(p))return D3DERR_INVALIDCALL;std::memcpy(&p,payload.data(),sizeof(p));if(p.mask>3)return D3DERR_INVALIDCALL;if(!resize())return D3DERR_DEVICELOST;RECT src{},dst{};std::memcpy(&src,p.src,sizeof(src));std::memcpy(&dst,p.dst,sizeof(dst));return v->Present(p.mask&1?&src:nullptr,p.mask&2?&dst:nullptr,nullptr,nullptr,a[2]);}case 2:{auto* s=obj<IDirect3DSurface9>(6,a[2]);return s?v->GetFrontBufferData(s):D3DERR_INVALIDCALL;}
         case 3:{D3DRASTER_STATUS s{};auto hr=v->GetRasterStatus(&s);if(SUCCEEDED(hr))put(r,s);return hr;}case 4:{D3DDISPLAYMODE m{};auto hr=v->GetDisplayMode(&m);if(SUCCEEDED(hr))put(r,m);return hr;}
         case 5:{D3DPRESENT_PARAMETERS p{};auto hr=v->GetPresentParameters(&p);if(SUCCEEDED(hr)){auto pp=packParams(p);pp.window=uint32_t(uintptr_t(parent));put(r,pp);}return hr;}default:return D3DERR_INVALIDCALL;}}
 

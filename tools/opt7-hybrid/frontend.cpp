@@ -8,6 +8,7 @@
 #include "wire.h"
 #include "params.h"
 #include "devops.h"
+#include "batch.h"
 #include <vector>
 #include <unordered_map>
 #include <algorithm>
@@ -22,7 +23,8 @@ struct Handle { HANDLE h=nullptr; ~Handle(){ if(h&&h!=INVALID_HANDLE_VALUE) Clos
 class Bridge {
   Handle to, from, process, mapping, requestReady, responseReady;
   struct View { uint8_t* p=nullptr; ~View(){if(p)UnmapViewOfFile(p);} } shared;
-  uint32_t serial=0; bool alive=false;
+  uint32_t serial=0; bool alive=false, batching=false;
+  std::vector<uint8_t> pending; uint32_t pendingCount=0; HRESULT terminal=S_OK;
   std::mutex mutex;
   void fail() { alive=false; OutputDebugStringA("DXVK Opt7: ARM64EC backend unavailable; no fallback\n"); if(process.h && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT) TerminateProcess(process.h,1); }
   bool receive(void* p,DWORD n) {
@@ -33,6 +35,21 @@ class Bridge {
       if(result!=WAIT_OBJECT_0+2)return false;
       MSG msg;PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
     }
+  }
+  HRESULT exchange(Request& q,Response& r,const void* payload){
+    if(serial==UINT32_MAX){fail();return E_FAIL;}q.serial=++serial;
+    if(q.bytes)std::memcpy(shared.p,payload,q.bytes);
+    DWORD sent=0;if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!SetEvent(requestReady.h)||!receive(&r,sizeof(r))||!valid(q,r)){fail();return E_FAIL;}
+    return HRESULT(r.status);
+  }
+  HRESULT flush(){
+    if(!pendingCount)return S_OK;
+    Request q;q.op=Batch;q.args[0]=pendingCount;q.bytes=uint32_t(pending.size());Response r;
+    auto hr=exchange(q,r,pending.data());BatchResult result{};uint32_t count=pendingCount;pending.clear();pendingCount=0;
+    if(!get(r,result)||result.executed>count||
+      (SUCCEEDED(hr)?(result.executed!=count||result.failedIndex!=UINT32_MAX):(result.failedIndex!=result.executed||result.failedIndex>=count))){terminal=E_FAIL;fail();return terminal;}
+    if(FAILED(hr)){terminal=hr;OutputDebugStringA("DXVK Opt7: deferred command failed; terminating backend; no fallback\n");fail();}
+    return hr;
   }
 public:
   ~Bridge() { if(alive) { Response r; call(Stop,{},r); } if(process.h && WaitForSingleObject(process.h,1000)==WAIT_TIMEOUT) TerminateProcess(process.h,1); }
@@ -57,17 +74,28 @@ public:
     DeleteProcThreadAttributeList(list); HeapFree(GetProcessHeap(),0,list);
     if(!ok) return false; process.h=pi.hProcess; CloseHandle(pi.hThread);
     CloseHandle(childIn.h); childIn.h=nullptr; CloseHandle(childOut.h); childOut.h=nullptr; CloseHandle(childErr.h); childErr.h=nullptr;
+    wchar_t mode[2]{};batching=GetEnvironmentVariableW(L"DXVK_OPT7_BATCH",mode,2)==1&&mode[0]==L'1';
     alive=true; Response r; uint32_t machine=0;
     if(FAILED(call(Hello,{uint32_t(extended)},r))||!get(r,machine)||machine!=0xa641) { fail(); return false; }
-    OutputDebugStringA("DXVK Opt7: ARM64EC D3D9 adapter bridge connected\n"); return true;
+    OutputDebugStringA("DXVK Opt7: ARM64EC D3D9 adapter bridge connected\n"); if(batching)OutputDebugStringA("DXVK Opt7: deferred batching enabled\n"); return true;
   }
   HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r,const void* payload=nullptr,uint64_t bytes=0,void* readback=nullptr,uint32_t readBytes=0) {
     static thread_local bool inRpc=false; if(inRpc)return D3DERR_INVALIDCALL;
     struct Guard{bool& v;explicit Guard(bool& b):v(b){v=true;}~Guard(){v=false;}} guard(inRpc);
-    std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>8||serial==UINT32_MAX||!payloadSize(bytes)||(bytes&&!payload)||!payloadSize(readBytes)||(readBytes&&!readback)||(bytes&&readBytes)) return E_FAIL;
-    Request q; q.op=op; q.serial=++serial; q.bytes=uint32_t(bytes); unsigned i=0; for(auto a:args) q.args[i++]=a;
-    if(bytes)std::memcpy(shared.p,payload,size_t(bytes));
-    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!SetEvent(requestReady.h)||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
+    std::lock_guard<std::mutex> lock(mutex); if(!alive)return FAILED(terminal)?terminal:E_FAIL;
+    if(args.size()>8||!payloadSize(bytes)||(bytes&&!payload)||!payloadSize(readBytes)||(readBytes&&!readback)||(bytes&&readBytes))return E_FAIL;
+    Request q;q.op=op;q.bytes=uint32_t(bytes);unsigned i=0;for(auto a:args)q.args[i++]=a;
+    if(batching&&!readBytes&&batchable(op,q.args[0])&&bytes<=BatchLimit-sizeof(BatchEntry)){
+      BatchEntry entry{};entry.op=op;entry.bytes=q.bytes;std::memcpy(entry.args,q.args,sizeof(entry.args));
+      if(!batchEntryValid(entry))return D3DERR_INVALIDCALL;
+      auto size=sizeof(entry)+batchPadded(entry.bytes);
+      if(pendingCount==BatchCommands||pending.size()+size>BatchLimit){auto hr=flush();if(FAILED(hr))return hr;}
+      auto offset=pending.size();try{pending.resize(offset+size,0);}catch(...){return E_OUTOFMEMORY;}
+      std::memcpy(pending.data()+offset,&entry,sizeof(entry));if(bytes)std::memcpy(pending.data()+offset+sizeof(entry),payload,size_t(bytes));
+      ++pendingCount;r={};return S_OK;
+    }
+    auto deferred=flush();if(FAILED(deferred))return deferred;
+    auto status=exchange(q,r,payload);if(!alive)return status;
     if(readBytes&&HRESULT(r.status)==S_OK){uint32_t actual=0;if(!get(r,actual)||actual!=readBytes){fail();return E_FAIL;}std::memcpy(readback,shared.p,readBytes);}
     return HRESULT(r.status);
   }

@@ -1,4 +1,4 @@
-# Opt7 Hybrid strict — Stage 4 (experimental, NOT a game WCP)
+# Opt7 Hybrid strict — Stage 5 (experimental, NOT a game WCP)
 
 The x86 D3D9 frontend sends requests to a separate ARM64EC worker, which loads
 and verifies the actual Opt6 ARM64EC DXVK DLL (CHPE metadata). The standard
@@ -50,14 +50,32 @@ or incompatible backend, IPC failures and unsupported methods fail explicitly.
   Volume boxes remain full-level only. Added portable checks and an Ex smoke
   test (`opt7-test.exe --ex`) plus a bound-buffer identity test.
 
+## Stage 5 additions
+
+- Protocol v5. Optional bounded deferred batching (`DXVK_OPT7_BATCH=1`), up to
+  256 commands / 256 KiB per IPC request. Setters, bindings and draw commands
+  are copied into the ordered queue. Getters, resource creation/destruction,
+  Begin/EndScene, Present, reset and all other synchronous calls flush first.
+  The worker validates framing before execution and reports the first native
+  failure; the frontend then terminates the backend and returns that error at
+  the barrier. No fallback. This is not a fully asynchronous worker thread:
+  deferred calls may return S_OK before actual validation, so default mode
+  preserves synchronous HRESULT semantics. Do not enable in production.
+- Native GetContainer for surface/volume parents (device, 2D/cube/volume
+  texture and swapchain); requested interface must be supported by DXVK and
+  by the local proxy. Reuses existing local proxies for known parent kinds.
+- D3D9 and swapchain Present source/destination rectangles; alternate windows
+  and dirty regions still unsupported. Smoke tests add texture-parent identity
+  and getter ordering, with `--batch` / `--batch-ex` to exercise deferred mode.
+
 ## Limitations / remaining work
 
 Experimental subset, NOT a completed D3D runtime. Full COM identity across
-interfaces, GetContainer, private data, SM1, partial volume locks, dirty
+interfaces, private data, SM1, partial volume locks, dirty
 regions, multi-window and exclusive fullscreen, multiple devices, SwapChain9Ex
 and D3D8/10/11/DXGI remain incomplete or absent. Unsupported operations fail
-without fallback. Batching/asynchronous commands are not enabled: deferring
-HRESULT-returning calls would change their ordering and failure semantics.
+without fallback. Deferred batching is opt-in; a fully asynchronous queue
+and exact HRESULT semantics for deferred commands remain unresolved.
 The native backend's actual Wine/FEX child window and Vulkan WSI behavior,
 GPU execution and gameplay have not been verified. The stage requires a
 compatible ARM64EC Wine/FEX runtime. This is not a WCP.

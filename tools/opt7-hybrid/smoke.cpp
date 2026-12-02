@@ -54,6 +54,11 @@ static int render(IDirect3D9* api,IDirect3D9Ex* apiEx=nullptr){
     if(!ok(d->CreateIndexBuffer(sizeof(indices),D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,pool,&ib,nullptr),"CreateIndexBuffer")||!ok(ib->Lock(0,sizeof(indices),&data,0),"IB Lock")){rc=16;break;}
     std::memcpy(data,indices,sizeof(indices));if(!ok(ib->Unlock(),"IB Unlock")||!ok(d->SetIndices(ib),"SetIndices")){rc=17;break;}
     if(!ok(d->CreateTexture(4,4,1,apiEx?D3DUSAGE_DYNAMIC:0,D3DFMT_A8R8G8B8,pool,&tex,nullptr),"CreateTexture")){rc=18;break;}
+    IDirect3DSurface9* mip=nullptr;IDirect3DTexture9* container=nullptr;
+    auto ch=tex->GetSurfaceLevel(0,&mip);if(SUCCEEDED(ch)&&mip)ch=mip->GetContainer(__uuidof(IDirect3DTexture9),reinterpret_cast<void**>(&container));
+    bool same=SUCCEEDED(ch)&&container==tex;if(container)container->Release();if(mip)mip->Release();if(!same){std::puts("FAIL: texture container identity");rc=28;break;}
+    // A getter is a barrier and must see the last queued state.
+    DWORD cull=0;if(!ok(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_CW),"Set CULL CW")||!ok(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE),"Set CULL NONE")||!ok(d->GetRenderState(D3DRS_CULLMODE,&cull),"Batch state barrier")||cull!=D3DCULL_NONE){rc=29;break;}
     D3DLOCKED_RECT lr{};if(!ok(tex->LockRect(0,&lr,nullptr,apiEx?D3DLOCK_DISCARD:0),"Texture LockRect")){rc=19;break;}
     for(unsigned y=0;y<4;y++)std::memset(static_cast<char*>(lr.pBits)+y*lr.Pitch,255,16);
     if(!ok(tex->UnlockRect(0),"Texture UnlockRect")||!ok(d->SetTexture(0,tex),"SetTexture")||!ok(d->SetTexture(0,nullptr),"Unbind texture")){rc=20;break;}
@@ -72,11 +77,14 @@ static int render(IDirect3D9* api,IDirect3D9Ex* apiEx=nullptr){
   if(!rc)std::puts("PASS: ARM64EC backend returned success for 30 frames. Visually verify the triangle; this is not a pixel comparison.");return rc;
 }
 int main(int argc,char** argv){
+  if(argc==2&&(std::string(argv[1])=="--batch"||std::string(argv[1])=="--batch-ex")){
+    if(!SetEnvironmentVariableW(L"DXVK_OPT7_BATCH",L"1"))return 30;
+  }
   wchar_t path[32768];DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return 1;
   std::wstring dll(path,n);auto i=dll.find_last_of(L"\\/");if(i==std::wstring::npos)return 1;dll.resize(i+1);dll+=L"d3d9.dll";
   HMODULE m=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);if(!m)return 2;
   using Create=IDirect3D9*(WINAPI*)(UINT);auto create=reinterpret_cast<Create>(GetProcAddress(m,"Direct3DCreate9"));if(!create)return 3;
-  if(argc==2&&std::string(argv[1])=="--ex"){
+  if(argc==2&&(std::string(argv[1])=="--ex"||std::string(argv[1])=="--batch-ex")){
     using CreateEx=HRESULT(WINAPI*)(UINT,IDirect3D9Ex**);auto createEx=reinterpret_cast<CreateEx>(GetProcAddress(m,"Direct3DCreate9Ex"));IDirect3D9Ex* ex=nullptr;
     if(!createEx||!ok(createEx(D3D_SDK_VERSION,&ex),"Direct3DCreate9Ex")||!ex)return 26;
     D3DDISPLAYMODEEX mode{};mode.Size=sizeof(mode);int rc=ok(ex->GetAdapterDisplayModeEx(0,&mode,nullptr),"GetAdapterDisplayModeEx")?render(ex,ex):27;ex->Release();FreeLibrary(m);return rc;
