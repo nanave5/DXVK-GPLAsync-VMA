@@ -165,6 +165,18 @@ endif
 
 dxvk_include_path = include_directories(dxvk_include_dirs)
 
+# Older MinGW and native Wine headers may omit this legacy D3D9 type.
+# Probe the actual headers rather than assuming that every non-MSVC SDK
+# needs a replacement (recent LLVM-MinGW already defines it).
+if cpp.compiles('''
+  #include <d3d9.h>
+  int main() { return sizeof(D3DDEVINFO_RESOURCEMANAGER) == 0; }
+''', name: 'D3DDEVINFO_RESOURCEMANAGER',
+    include_directories: dxvk_include_path,
+    args: cpp.get_supported_arguments(compiler_args))
+  compiler_args += ['-DDXVK_HAS_D3DDEVINFO_RESOURCEMANAGER=1']
+endif
+
 add_project_arguments(cpp.get_supported_arguments(compiler_args), language: 'cpp')
 add_project_arguments(cc.get_supported_arguments(compiler_args), language: 'c')
 add_project_link_arguments(cpp.get_supported_link_arguments(link_args), language: 'cpp')

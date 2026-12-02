@@ -48,8 +48,8 @@
 #define D3DSWAPEFFECT_COPY_VSYNC 4
 #endif
 
-// MinGW headers are broken. Who'dve guessed?
-#ifndef _MSC_VER
+// Compatibility fallback for SDKs which omit this legacy query structure.
+#if !defined(_MSC_VER) && !defined(DXVK_HAS_D3DDEVINFO_RESOURCEMANAGER)
 typedef struct _D3DDEVINFO_RESOURCEMANAGER
 {
   char dummy;
