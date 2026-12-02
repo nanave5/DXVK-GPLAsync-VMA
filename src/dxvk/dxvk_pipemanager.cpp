@@ -445,9 +445,10 @@ namespace dxvk {
     DxvkBindingLayout bindings(VK_SHADER_STAGE_FRAGMENT_BIT);
     auto layout = createPipelineLayout(bindings);
 
+    // Supply the default shader key explicitly for libc++ key extraction.
     auto iter = m_shaderLibraries.emplace(
       std::piecewise_construct,
-      std::tuple(),
+      std::tuple(key),
       std::tuple(m_device, this, key, layout));
     return &iter.first->second;
   }
