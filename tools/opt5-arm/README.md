@@ -2,17 +2,11 @@
 
 Apply this additive patch at the root of your existing Opt4 Git repository. It does not replace the VMA/GPLAsync changes or import another fork. The build must point to the actual DXVK source tree, with Opt1–4 and original VMA already applied; a binary WCP alone is insufficient.
 
-## Build (Linux or Linux CI)
+## Build
 
-Install Meson, Ninja, Python 3, glslangValidator, zstd and Git. Install an ARM64EC-capable LLVM-MinGW UCRT toolchain with i686, x86_64, arm64ec, aarch64 targets; put its bin directory first on PATH. Use the existing DXVK dependencies/submodules from your repo (`git submodule update --init --recursive`).
-
-```sh
-bash tools/opt5-arm/build.sh . /path/to/DXVK-GPLAsync-2.4.1-1-VMA-Opt4.wcp all
-```
-
-If source is under `dxvk/`, use `dxvk` rather than `.`. The script checks for Opt4 markers, applies the ARM-specific util_bit.h changes (popcount and NEON comparison) with exact context checks, then compiles all DLLs from the same tree. x86 SSE remains intact; compiler O3 is explicit, LTO optional via `OPT5_LTO=true`, default off. Do not change floating-point semantics. Native compilation already covers VMA, shader translation, descriptor logic, pipeline cache, async worker code in the 64-bit ARM64EC DLLs; no need to split those components. GPU driver shader compilation is a distinct operation.
-
-Outputs (on successful compilation and architecture check): `opt5-output/DXVK-GPLAsync-2.4.1-1-VMA-Opt5-X86-X64.wcp` and `opt5-output/DXVK-GPLAsync-2.4.1-1-VMA-Opt5-ARM64EC.wcp`. Both have x86 DLLs in syswow64. The ARM64EC WCP requires a compatible Wine/Proton + FEX setup; an ordinary x64 Wine cannot load it safely. Reference Opt4 WCP supplies only metadata and license text; no DLLs are reused. Source modifications and build errors are not hidden. Use a fresh `OPT5_OUT` to rebuild. The check inspects PE headers and CHPE metadata, not runtime compatibility.
+Opt5/Opt6 are integrated into the source. See `../opt6-arm/README.md`.
+Run `bash tools/opt5-arm/build.sh . all` with LLVM-MinGW UCRT and dependencies.
+The WCP is generated directly from the repository, without a reference WCP.
 
 ## Experimental 32-bit bridge
 

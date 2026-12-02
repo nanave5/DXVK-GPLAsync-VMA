@@ -21,6 +21,7 @@
 #include "../dxvk/dxvk_instance.h"
 
 #include "../util/util_bit.h"
+#include "../util/util_opt6_neon.h"
 #include "../util/util_math.h"
 
 #include "d3d9_initializer.h"
@@ -2860,7 +2861,7 @@ namespace dxvk {
     auto upSlice = AllocUPBuffer(upSize);
     uint8_t* data = reinterpret_cast<uint8_t*>(upSlice.mapPtr);
     FillUPVertexBuffer(data, pVertexStreamZeroData, vertexDataSize, vertexBufferSize);
-    std::memcpy(data + vertexBufferSize, pIndexData, indicesSize);
+    opt6::copy(data + vertexBufferSize, pIndexData, indicesSize);
 
     EmitCs([this,
       cVertexSize   = vertexBufferSize,
@@ -5382,10 +5383,10 @@ namespace dxvk {
           const uint8_t* src = reinterpret_cast<uint8_t*>(vbo->GetMappedSlice().mapPtr) + copy.srcOffset;
 
           if (likely(copy.copyElementStride == copy.copyElementSize)) {
-            std::memcpy(data, src, copy.copyBufferLength);
+            opt6::copy(data, src, copy.copyBufferLength);
           } else {
             for (uint32_t j = 0; j < copy.copyElementCount; j++) {
-              std::memcpy(data + j * copy.copyElementSize, src + j * copy.copyElementStride, copy.copyElementSize);
+              opt6::copy(data + j * copy.copyElementSize, src + j * copy.copyElementStride, copy.copyElementSize);
             }
             if (unlikely(copy.copyBufferLength > copy.copyElementCount * copy.copyElementSize)) {
               // Partial vertex at the end
@@ -5429,7 +5430,7 @@ namespace dxvk {
         uint32_t offset = indexStride * FirstIndex;
         uint8_t* data = reinterpret_cast<uint8_t*>(upSlice.mapPtr) + iboUPBufferOffset;
         uint8_t* src = reinterpret_cast<uint8_t*>(ibo->GetMappedSlice().mapPtr) + offset;
-        std::memcpy(data, src, iboUPBufferSize);
+        opt6::copy(data, src, iboUPBufferSize);
 
         auto iboSlice = upSlice.slice.subSlice(iboUPBufferOffset, iboUPBufferSize);
         EmitCs([
@@ -5493,7 +5494,7 @@ namespace dxvk {
 
     // Round to nearest
     _controlfp(_RC_NEAR, _MCW_RC);
-#elif (defined(__GNUC__) || defined(__MINGW32__)) && (defined(__i386__) || (defined(__x86_64__) && !defined(__arm64ec__)) || defined(__ia64))
+#elif (defined(__GNUC__) || defined(__MINGW32__)) && defined(DXVK_ARCH_X86)
     // For GCC/MinGW we can use inline asm to set it.
     // This only works for x86 and x64 processors however.
 

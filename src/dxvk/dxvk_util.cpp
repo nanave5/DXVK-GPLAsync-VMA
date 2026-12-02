@@ -1,4 +1,5 @@
 #include <cstring>
+#include "../util/util_opt6_neon.h"
 
 #include "dxvk_format.h"
 #include "dxvk_util.h"
@@ -37,11 +38,11 @@ namespace dxvk::util {
                          && ((bytesPerLayer == pitchPerLayer) || (blockCount.depth  == 1));
     
     if (directCopy) {
-      std::memcpy(dstData, srcData, bytesTotal);
+      opt6::copy(dstData, srcData, bytesTotal);
     } else {
       for (uint32_t i = 0; i < blockCount.depth; i++) {
         for (uint32_t j = 0; j < blockCount.height; j++) {
-          std::memcpy(
+          opt6::copy(
             dstData + j * bytesPerRow,
             srcData + j * pitchPerRow,
             bytesPerRow);
@@ -95,7 +96,7 @@ namespace dxvk::util {
                              && ((bytesPerSlice == srcSlicePitch && bytesPerSlice == dstSlicePitch) || (blockCount.depth  == 1));
 
         if (directCopy) {
-          std::memcpy(dstData, srcData, bytesTotal);
+          opt6::copy(dstData, srcData, bytesTotal);
 
           switch (imageType) {
             case VK_IMAGE_TYPE_1D:
@@ -115,7 +116,7 @@ namespace dxvk::util {
         } else {
           for (uint32_t i = 0; i < blockCount.depth; i++) {
             for (uint32_t j = 0; j < blockCount.height; j++) {
-              std::memcpy(
+              opt6::copy(
                 dstData + j * dstRowPitch,
                 srcData + j * srcRowPitch,
                 bytesPerRow);

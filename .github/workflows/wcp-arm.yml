@@ -1,0 +1,50 @@
+name: DXVK WCP (Opt6 ARM)
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wcp:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [x86, arm64ec]
+    env:
+      LLVM_MINGW_TAG: '20260616'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends meson ninja-build glslang-tools zstd clang qemu-user g++-aarch64-linux-gnu
+      - name: Install pinned LLVM-MinGW
+        run: |
+          set -euo pipefail
+          archive="llvm-mingw-${LLVM_MINGW_TAG}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/$archive" "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_TAG}/$archive"
+          mkdir -p "$RUNNER_TEMP/llvm-mingw"
+          tar -xJf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP/llvm-mingw"
+          echo "$RUNNER_TEMP/llvm-mingw/bin" >> "$GITHUB_PATH"
+      - name: Test scalar and ARM64 NEON routines
+        run: |
+          set -euo pipefail
+          c++ -O2 -std=c++17 tools/opt6-arm/test.cpp -o "$RUNNER_TEMP/test-x86"
+          "$RUNNER_TEMP/test-x86"
+          # GCC supports NEON too; use the LLVM host clang with the Linux ARM sysroot.
+          /usr/bin/clang++ --target=aarch64-linux-gnu --gcc-toolchain=/usr -O2 -std=c++17 tools/opt6-arm/test.cpp -o "$RUNNER_TEMP/test-arm64"
+          qemu-aarch64 -L /usr/aarch64-linux-gnu "$RUNNER_TEMP/test-arm64"
+      - name: Build and verify WCP
+        env:
+          OPT5_OUT: ${{ runner.temp }}/dxvk-wcp
+        run: bash tools/opt5-arm/build.sh . '${{ matrix.mode }}'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DXVK-Opt6-${{ matrix.mode }}-WCP
+          path: ${{ runner.temp }}/dxvk-wcp/*.wcp
+          if-no-files-found: error

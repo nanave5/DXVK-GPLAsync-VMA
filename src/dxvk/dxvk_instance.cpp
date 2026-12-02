@@ -5,6 +5,8 @@
 #include "dxvk_openxr.h"
 #include "dxvk_platform_exts.h"
 #include "../wsi/wsi_platform.h"
+#include "../util/util_opt6_neon.h"
+#include "../util/util_bit.h"
 
 #include <algorithm>
 #include <sstream>
@@ -20,6 +22,16 @@ namespace dxvk {
   DxvkInstance::DxvkInstance(const DxvkInstanceImportInfo& args, DxvkInstanceFlags flags) {
     Logger::info(str::format("Game: ", env::getExeName()));
     Logger::info(str::format("DXVK: ", DXVK_VERSION));
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    Logger::info("DXVK Opt6 CPU: ARM64EC");
+#elif defined(DXVK_ARCH_ARM64)
+    Logger::info("DXVK Opt6 CPU: ARM64");
+#elif defined(DXVK_ARCH_X86_64)
+    Logger::info("DXVK Opt6 CPU: x86-64");
+#else
+    Logger::info("DXVK Opt6 CPU: x86");
+#endif
+    Logger::info("DXVK Opt6 NEON: " DXVK_OPT6_NEON_STATUS);
 
     wsi::init();
 

@@ -2,9 +2,11 @@
 #include <stddef.h>
 #if defined(__clang__) && (defined(__aarch64__) || defined(__arm64ec__) || defined(_M_ARM64EC) || defined(_M_ARM64))
 #define DXVK_OPT6_NEON 1
+#define DXVK_OPT6_NEON_STATUS "enabled"
 #include <arm_neon.h>
 #else
 #define DXVK_OPT6_NEON 0
+#define DXVK_OPT6_NEON_STATUS "disabled"
 #include <string.h>
 #endif
 

@@ -1,13 +1,12 @@
 #pragma once
 
-#if (defined(__x86_64__) && !defined(__arm64ec__)) || (defined(_M_X64) && !defined(_M_ARM64EC)) \
-    || defined(__i386__) || defined(_M_IX86) || defined(__e2k__)
+#if defined(__arm64ec__) || defined(_M_ARM64EC) || defined(__aarch64__) || defined(_M_ARM64)
+  #define DXVK_ARCH_ARM64
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86) || defined(__e2k__)
   #define DXVK_ARCH_X86
   #if defined(__x86_64__) || defined(_M_X64) || defined(__e2k__)
     #define DXVK_ARCH_X86_64
   #endif
-#elif defined(__aarch64__) || defined(_M_ARM64) || defined(_M_ARM64EC)
-  #define DXVK_ARCH_ARM64
 #else
 #error "Unknown CPU Architecture"
 #endif
@@ -25,6 +24,10 @@
   #else
     #include <intrin.h>
   #endif
+#endif
+
+#if defined(DXVK_ARCH_ARM64) && defined(__clang__)
+#include <arm_neon.h>
 #endif
 
 #include "util_likely.h"
@@ -58,12 +61,16 @@ namespace dxvk::bit {
   }
   
   inline uint32_t popcnt(uint32_t n) {
+    #if defined(DXVK_ARCH_ARM64) && defined(__clang__)
+    return static_cast<uint32_t>(__builtin_popcount(n));
+    #else
     n = popcntStep(n, 0x55555555, 1);
     n = popcntStep(n, 0x33333333, 2);
     n = popcntStep(n, 0x0F0F0F0F, 4);
     n = popcntStep(n, 0x00FF00FF, 8);
     n = popcntStep(n, 0x0000FFFF, 16);
     return n;
+    #endif
   }
   
   inline uint32_t tzcnt(uint32_t n) {
@@ -217,6 +224,16 @@ namespace dxvk::bit {
     }
 
     return true;
+    #elif defined(DXVK_ARCH_ARM64) && defined(__clang__)
+    const auto* ap = reinterpret_cast<const unsigned char*>(a);
+    const auto* bp = reinterpret_cast<const unsigned char*>(b);
+    size_t i = 0;
+    for (; i + 16 <= sizeof(T); i += 16) {
+      const auto diff = veorq_u8(vld1q_u8(ap + i), vld1q_u8(bp + i));
+      if (vmaxvq_u8(diff) != 0)
+        return false;
+    }
+    return std::memcmp(ap + i, bp + i, sizeof(T) - i) == 0;
     #else
     return !std::memcmp(a, b, sizeof(T));
     #endif

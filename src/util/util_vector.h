@@ -3,6 +3,7 @@
 #include <iostream>
 
 #include "util_bit.h"
+#include "util_opt6_neon.h"
 #include "util_math.h"
 
 namespace dxvk {
@@ -43,18 +44,46 @@ namespace dxvk {
     Vector4Base operator-() const { return {-x, -y, -z, -w}; }
 
     Vector4Base operator+(const Vector4Base<T>& other) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::add4(result.data, data, other.data);
+        return result;
+      }
+      #endif
       return {x + other.x, y + other.y, z + other.z, w + other.w};
     }
 
     Vector4Base operator-(const Vector4Base<T>& other) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::sub4(result.data, data, other.data);
+        return result;
+      }
+      #endif
       return {x - other.x, y - other.y, z - other.z, w - other.w};
     }
 
     Vector4Base operator*(T scalar) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::scale4(result.data, data, scalar);
+        return result;
+      }
+      #endif
       return {scalar * x, scalar * y, scalar * z, scalar * w};
     }
 
     Vector4Base operator*(const Vector4Base<T>& other) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::mul4(result.data, data, other.data);
+        return result;
+      }
+      #endif
       Vector4Base result;
       for (uint32_t i = 0; i < 4; i++)
         result[i] = data[i] * other.data[i];
@@ -62,6 +91,13 @@ namespace dxvk {
     }
 
     Vector4Base operator/(const Vector4Base<T>& other) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::div4(result.data, data, other.data);
+        return result;
+      }
+      #endif
       Vector4Base result;
       for (uint32_t i = 0; i < 4; i++)
         result[i] = data[i] / other.data[i];
@@ -69,6 +105,13 @@ namespace dxvk {
     }
 
     Vector4Base operator/(T scalar) const {
+      #if DXVK_OPT6_NEON
+      if constexpr (std::is_same_v<T, float>) {
+        Vector4Base result;
+        opt6::divScalar4(result.data, data, scalar);
+        return result;
+      }
+      #endif
       return {x / scalar, y / scalar, z / scalar, w / scalar};
     }
 
@@ -158,6 +201,9 @@ namespace dxvk {
            value = _mm_and_ps(value, mask);
     _mm_store_ps(result.data, value);
     return result;
+    #elif DXVK_OPT6_NEON
+    opt6::clearNaN4(a.data, a.data);
+    return a;
     #else
     for (int i = 0; i < 4; i++)
       a[i] = std::isnan(a[i]) ? 0.0f : a[i];

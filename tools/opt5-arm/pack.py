@@ -32,15 +32,9 @@ def find(build, dll):
 def package(mode, x86, wide, template, output):
     with tempfile.TemporaryDirectory() as td:
         root=pathlib.Path(td); (root/'system32').mkdir(); (root/'syswow64').mkdir()
-        # Only copy known license files from trusted reference, never extract paths blindly.
-        tarpath=root/'reference.tar'
-        with tarpath.open('wb') as f: subprocess.run(['zstd','-dc',str(template)],stdout=f,check=True)
-        with tarfile.open(tarpath) as t:
-            profile=json.load(t.extractfile('profile.json'))
-            if profile['type']!='DXVK' or 'Opt4' not in profile['versionName']: raise ValueError('Expected Opt4 reference WCP')
-            for name in ('LICENSE-DXVK.txt','LICENSE-VMA.txt'):
-                (root/name).write_bytes(t.extractfile(name).read())
-        tarpath.unlink()
+        profile={'type':'DXVK'}
+        shutil.copyfile(template/'LICENSE',root/'LICENSE-DXVK.txt')
+        shutil.copyfile(template/'include/vma/LICENSE.txt',root/'LICENSE-VMA.txt')
         files=[]
         for folder, build, expected in [('syswow64',x86,'x86'),('system32',wide,'arm64ec' if mode=='ARM64EC' else 'x64')]:
             for dll in DLLS:
@@ -48,8 +42,8 @@ def package(mode, x86, wide, template, output):
                 if actual!=expected: raise ValueError(f'{p}: {actual}, expected {expected}')
                 shutil.copyfile(p,root/folder/dll)
                 files.append({'source':f'{folder}/{dll}','target':'${'+folder+'}/'+dll})
-        profile.update(versionName=f'2.4.1-1-GPLAsync-VMA-Opt6-{mode}',versionCode=7,
-            description=f'Opt4 source + Opt5/Opt6 build ({mode}); 32-bit DLLs remain x86.',files=files)
+        profile.update(versionName=f'2.4.1-1-GPLAsync-VMA-Opt6-{mode}',versionCode=8,
+            description=f'Opt6 ARM integrated ({mode}); 32-bit DLLs remain x86.',files=files)
         (root/'profile.json').write_text(json.dumps(profile,indent=2)+'\n')
         output.parent.mkdir(parents=True,exist_ok=True)
         names=['profile.json','system32','syswow64','LICENSE-DXVK.txt','LICENSE-VMA.txt']
@@ -64,4 +58,4 @@ if __name__=='__main__':
     if len(sys.argv)==3 and sys.argv[1]=='inspect': print(arch(pathlib.Path(sys.argv[2])))
     elif len(sys.argv)==6 and sys.argv[1] in ('X86-X64','ARM64EC'):
         package(sys.argv[1],*map(pathlib.Path,sys.argv[2:]))
-    else: raise SystemExit('pack.py MODE BUILD32 BUILD64 REFERENCE.wcp OUTPUT.wcp | inspect DLL')
+    else: raise SystemExit('pack.py MODE BUILD32 BUILD64 SOURCE OUTPUT.wcp | inspect DLL')

@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "d3d11_context.h"
+#include "../util/util_opt6_neon.h"
 #include "d3d11_context_def.h"
 #include "d3d11_context_imm.h"
 
@@ -5140,7 +5141,7 @@ namespace dxvk {
       // Otherwise, to avoid large data copies on the CS thread,
       // write directly to a staging buffer and dispatch a copy
       DxvkBufferSlice stagingSlice = AllocStagingBuffer(Length);
-      std::memcpy(stagingSlice.mapPtr(0), pSrcData, Length);
+      opt6::copy(stagingSlice.mapPtr(0), pSrcData, Length);
 
       EmitCs([
         cStagingSlice = std::move(stagingSlice),

@@ -21,7 +21,7 @@ namespace dxvk {
       default:
       case DxvkGpuVendor::Nvidia: return "nvd3dum.dll";
 
-#if defined(__x86_64__) || defined(_M_X64)
+#if defined(DXVK_ARCH_X86_64) || defined(DXVK_ARCH_ARM64)
       case DxvkGpuVendor::Amd:    return "aticfx64.dll";
       case DxvkGpuVendor::Intel:  return "igdumd64.dll";
 #else
