@@ -5,7 +5,7 @@
 #include "dxvk_device.h"
 #include "dxvk_memory.h"
 
-#include <vma/vk_mem_alloc.h>
+#include "dxvk_vma.h"
 
 namespace dxvk {
   

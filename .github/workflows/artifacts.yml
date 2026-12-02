@@ -17,14 +17,28 @@ jobs:
     - name: Setup problem matcher
       uses: Joshua-Ashton/gcc-problem-matcher@v3
 
+    - name: Install MinGW-w64
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          g++-mingw-w64-x86-64-posix g++-mingw-w64-i686-posix \
+          meson ninja-build glslang-tools
+
+        for target in x86_64-w64-mingw32 i686-w64-mingw32; do
+          for compiler in gcc g++; do
+            sudo update-alternatives --set "$target-$compiler" "/usr/bin/$target-$compiler-posix"
+          done
+        done
+
     - name: Build release
       id: build-release
-      uses: Joshua-Ashton/arch-mingw-github-action@v8
-      with:
-        command: |
-          export VERSION_NAME="${GITHUB_REF##*/}-${GITHUB_SHA##*/}"
-          ./package-release.sh ${VERSION_NAME} build --no-package
-          echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
+      shell: bash
+      run: |
+        VERSION_NAME="${GITHUB_REF##*/}-${GITHUB_SHA}"
+        mkdir -p build
+        ./package-release.sh "$VERSION_NAME" build --no-package
+        echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
 
     - name: Upload artifacts
       id: upload-artifacts
@@ -53,6 +67,7 @@ jobs:
       id: build-release
       shell: bash
       run: |
+        git config --global --add safe.directory "$GITHUB_WORKSPACE"
         export VERSION_NAME="${GITHUB_REF##*/}-${GITHUB_SHA##*/}"
         ./package-native.sh ${VERSION_NAME} build
         echo "VERSION_NAME=${VERSION_NAME}" >> $GITHUB_ENV
