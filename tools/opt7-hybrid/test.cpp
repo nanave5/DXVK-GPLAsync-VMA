@@ -2,6 +2,9 @@
 #include "pe.h"
 #include "devops.h"
 #include "batch.h"
+#include "async_ring.h"
+#include <atomic>
+#include <thread>
 #include <cassert>
 #include <vector>
 #include <cstdio>
@@ -12,7 +15,7 @@ int main(int argc,char** argv){
   Request q; q.op=Hello;q.serial=1;assert(valid(q));q.serial=0;assert(!valid(q));q.serial=1;q.op=LastOp;assert(!valid(q));q.op=Count;
   q.bytes=MaxPayload;assert(valid(q));q.bytes=MaxPayload+1;assert(!valid(q));q.bytes=0;
   assert(vertexCount(4,2)==6&&vertexCount(5,2)==4&&vertexCount(99,1)==0);
-  assert(Version==5&&sizeof(RectPair)==36);
+  assert(Version==6&&sizeof(RectPair)==36);
   assert(indexedBytes(4,1,3,20,2)==66);
   assert(indexedBytes(4,1,3,20,4)==72);
   assert(!indexedBytes(4,1,3,20,1));
@@ -55,6 +58,36 @@ int main(int argc,char** argv){
   auto corrupt=batch;uint32_t bad=Batch;std::memcpy(corrupt.data(),&bad,4);assert(!validateBatch({corrupt.data(),corrupt.size()},2));
   bad=0xffffffff;std::memcpy(corrupt.data()+sizeof(BatchEntry)+offsetof(BatchEntry,bytes),&bad,4);assert(!validateBatch({corrupt.data(),corrupt.size()},2));
   assert(!batchable(ResRelease,0)&&!batchable(DevGet,M_GetFVF)&&!batchable(DevPresent,0)&&!batchable(DevCall,M_EndScene));
+  // Exercise actual ring framing, rollover, full/empty and concurrent FIFO.
+  std::vector<uint8_t> ring(AsyncCapacity);
+  BatchEntry packet{};packet.op=DevDrawUP;packet.bytes=MaxPayload;
+  assert(asyncEntryValid(packet)&&asyncRecordSize(packet.bytes)<=AsyncCapacity);
+  packet.bytes=MaxPayload+1;assert(!asyncEntryValid(packet));
+  assert(asyncEligible(BufferUnlock,0)&&asyncEligible(ResRelease,0));
+  assert(!asyncEligible(DevPresent,0)&&!asyncEligible(DevGet,M_GetFVF)&&!asyncEligible(BufferLock,0)&&!asyncEligible(SurfaceAction,1));
+  packet=state;uint32_t cursor=0xfffffff0u;auto end=cursor+asyncRecordSize(packet.bytes);
+  ringWrite(ring.data(),cursor,&packet,sizeof(packet));BatchEntry peek{};
+  assert(asyncPeek(ring.data(),cursor,end,peek)&&peek.op==packet.op);
+  assert(!asyncPeek(ring.data(),cursor,end-8,peek));assert(!asyncPeek(ring.data(),cursor,cursor+AsyncCapacity+8,peek));
+  assert(asyncUsed(cursor+AsyncCapacity,cursor)==AsyncCapacity);
+  constexpr uint32_t Records=20000;
+  std::atomic<uint32_t> producer{cursor},consumer{cursor};
+  std::thread reader([&]{std::vector<uint8_t> data(4096);for(uint32_t i=0;i<Records;i++){
+    auto pos=consumer.load(std::memory_order_relaxed);uint32_t w;
+    while((w=producer.load(std::memory_order_acquire))==pos)std::this_thread::yield();
+    BatchEntry e{};assert(asyncPeek(ring.data(),pos,w,e));assert(e.args[1]==i&&e.bytes==1+(i%4096));
+    ringRead(ring.data(),pos+sizeof(e),data.data(),e.bytes);
+    for(uint32_t j=0;j<e.bytes;j++)assert(data[j]==uint8_t(i+j));
+    consumer.store(pos+asyncRecordSize(e.bytes),std::memory_order_release);
+  }});
+  std::vector<uint8_t> data(4096);for(uint32_t i=0;i<Records;i++){
+    BatchEntry e{};e.op=DevDrawUP;e.args[1]=i;e.bytes=1+(i%4096);auto pos=producer.load(std::memory_order_relaxed);auto n=asyncRecordSize(e.bytes);
+    while(n>AsyncCapacity-asyncUsed(pos,consumer.load(std::memory_order_acquire)))std::this_thread::yield();
+    for(uint32_t j=0;j<e.bytes;j++)data[j]=uint8_t(i+j);
+    ringWrite(ring.data(),pos,&e,sizeof(e));ringWrite(ring.data(),pos+sizeof(e),data.data(),e.bytes);
+    producer.store(pos+n,std::memory_order_release);
+  }reader.join();assert(producer.load()==consumer.load());
+  std::puts("PASS: asynchronous ring FIFO, wraparound, bounds and 20000 concurrent records");
   PresentParams pp{};pp.width=640;pp.height=480;pp.window=0x1234;assert(pp.width==640&&sizeof(pp)==56);
   Response r;r.serial=q.serial;assert(valid(q,r));uint32_t v=0;assert(!get(r,v));put(r,uint32_t(7));assert(get(r,v)&&v==7);r.serial++;assert(!valid(q,r));r.serial=q.serial;r.size=2049;assert(!valid(q,r));
   AdapterId a{};a.vendor=0x5143;a.versionHigh=0xffffffff;std::strcpy(a.description,"Adreno");put(r,a);AdapterId b{};assert(valid(q,r)&&get(r,b)&&!std::memcmp(&a,&b,sizeof(a)));

@@ -77,14 +77,14 @@ static int render(IDirect3D9* api,IDirect3D9Ex* apiEx=nullptr){
   if(!rc)std::puts("PASS: ARM64EC backend returned success for 30 frames. Visually verify the triangle; this is not a pixel comparison.");return rc;
 }
 int main(int argc,char** argv){
-  if(argc==2&&(std::string(argv[1])=="--batch"||std::string(argv[1])=="--batch-ex")){
-    if(!SetEnvironmentVariableW(L"DXVK_OPT7_BATCH",L"1"))return 30;
+  if(argc==2&&(std::string(argv[1])=="--sync"||std::string(argv[1])=="--sync-ex")){
+    if(!SetEnvironmentVariableW(L"DXVK_OPT7_ASYNC",L"0"))return 30;
   }
   wchar_t path[32768];DWORD n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return 1;
   std::wstring dll(path,n);auto i=dll.find_last_of(L"\\/");if(i==std::wstring::npos)return 1;dll.resize(i+1);dll+=L"d3d9.dll";
   HMODULE m=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);if(!m)return 2;
   using Create=IDirect3D9*(WINAPI*)(UINT);auto create=reinterpret_cast<Create>(GetProcAddress(m,"Direct3DCreate9"));if(!create)return 3;
-  if(argc==2&&(std::string(argv[1])=="--ex"||std::string(argv[1])=="--batch-ex")){
+  if(argc==2&&(std::string(argv[1])=="--ex"||std::string(argv[1])=="--batch-ex"||std::string(argv[1])=="--sync-ex"||std::string(argv[1])=="--async-ex")){
     using CreateEx=HRESULT(WINAPI*)(UINT,IDirect3D9Ex**);auto createEx=reinterpret_cast<CreateEx>(GetProcAddress(m,"Direct3DCreate9Ex"));IDirect3D9Ex* ex=nullptr;
     if(!createEx||!ok(createEx(D3D_SDK_VERSION,&ex),"Direct3DCreate9Ex")||!ex)return 26;
     D3DDISPLAYMODEEX mode{};mode.Size=sizeof(mode);int rc=ok(ex->GetAdapterDisplayModeEx(0,&mode,nullptr),"GetAdapterDisplayModeEx")?render(ex,ex):27;ex->Release();FreeLibrary(m);return rc;

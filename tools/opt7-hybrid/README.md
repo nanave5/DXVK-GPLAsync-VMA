@@ -1,4 +1,4 @@
-# Opt7 Hybrid strict — Stage 5 (experimental, NOT a game WCP)
+# Opt7 Hybrid strict — Stage 6 (experimental, NOT a game WCP)
 
 The x86 D3D9 frontend sends requests to a separate ARM64EC worker, which loads
 and verifies the actual Opt6 ARM64EC DXVK DLL (CHPE metadata). The standard
@@ -68,14 +68,37 @@ or incompatible backend, IPC failures and unsupported methods fail explicitly.
   and dirty regions still unsupported. Smoke tests add texture-parent identity
   and getter ordering, with `--batch` / `--batch-ex` to exercise deferred mode.
 
+## Stage 6 additions
+
+- Wire v6 replaces frontend deferred batches with a 32 MiB shared circular
+  FIFO (plus the existing 16 MiB synchronous payload area). The x86 producer
+  publishes records using Win32 Interlocked operations; the native device
+  thread consumes them independently, even if no later call is made. Commands
+  are copied before returning; individual payloads may be up to 16 MiB.
+- Draws, setters, scene boundaries, uploads, unlocks and ordered resource
+  releases are asynchronous by default. The worker processes up to 64 records
+  per burst before pumping window messages. The producer waits for space only
+  when needed; no polling sleeps. Wrapped payloads require a worker-side copy.
+- Getters, creation, Lock/readback, Present, reset and device destruction are
+  synchronous barriers. Earlier work drains before the synchronous request.
+  This is not an asynchronous replacement for APIs requiring real results.
+- Native errors in queued work are sticky and terminate the worker; a subsequent
+  call returns the error. The earlier call may already have returned S_OK.
+  No backend fallback. For diagnostic HRESULT comparison only, set
+  `DXVK_OPT7_ASYNC=0` (same ARM64EC backend), or run `opt7-test.exe --sync`
+  / `--sync-ex`. Async is now the default; the old batch variable is obsolete.
+- The portable test additionally exercises 20,000 concurrent records, FIFO,
+  byte-counter wraparound and invalid framing. It does not test Win32 events,
+  Interlocked across processes, or Wine/FEX rendering.
+
 ## Limitations / remaining work
 
 Experimental subset, NOT a completed D3D runtime. Full COM identity across
 interfaces, private data, SM1, partial volume locks, dirty
 regions, multi-window and exclusive fullscreen, multiple devices, SwapChain9Ex
 and D3D8/10/11/DXGI remain incomplete or absent. Unsupported operations fail
-without fallback. Deferred batching is opt-in; a fully asynchronous queue
-and exact HRESULT semantics for deferred commands remain unresolved.
+without fallback. The asynchronous FIFO is implemented, but exact immediate HRESULT semantics
+for queued commands remain unresolved.
 The native backend's actual Wine/FEX child window and Vulkan WSI behavior,
 GPU execution and gameplay have not been verified. The stage requires a
 compatible ARM64EC Wine/FEX runtime. This is not a WCP.

@@ -6,7 +6,7 @@
 
 namespace hybrid {
 constexpr uint32_t Magic = 0x374b5644; // DVK7, little endian
-constexpr uint32_t Version = 5;
+constexpr uint32_t Version = 6;
 enum Op : uint32_t { Hello=1, Count, Identifier, ModeCount, EnumMode, DisplayMode,
   DeviceType, DeviceFormat, MultiSample, DepthMatch, FormatConversion, Caps, Stop, DevCreate, DevRelease, DevReset, DevPresent, DevClear, DevDrawUP,
   ResCreate, ResRelease, ResUpload, ResBind, ShaderCreate, ShaderBind,

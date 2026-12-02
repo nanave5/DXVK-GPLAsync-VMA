@@ -6,6 +6,7 @@
 #include "params.h"
 #include "devops.h"
 #include "batch.h"
+#include "async_win.h"
 #include <vector>
 #include <unordered_map>
 #include <memory>
@@ -142,13 +143,14 @@ struct NativeDevice {
     }
   }
 };
-static bool waitRequest(HANDLE event,HANDLE parent){HANDLE waits[]={event,parent};for(;;){DWORD result=MsgWaitForMultipleObjects(2,waits,FALSE,INFINITE,QS_ALLINPUT);if(result==WAIT_OBJECT_0)return true;if(result!=WAIT_OBJECT_0+2)return false;MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}}}
+static bool pumpMessages(){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}return true;}
+static DWORD waitWork(HANDLE request,HANDLE ready,HANDLE parent){HANDLE waits[]={parent,ready,request};for(;;){DWORD result=MsgWaitForMultipleObjects(3,waits,FALSE,INFINITE,QS_ALLINPUT);if(result!=WAIT_OBJECT_0+3)return result;if(!pumpMessages())return WAIT_FAILED;}}
 static HANDLE parseHandle(const char* str){char* end=nullptr;errno=0;auto v=std::strtoull(str,&end,10);return errno||!end||*end||!v||v>UINTPTR_MAX?nullptr:reinterpret_cast<HANDLE>(uintptr_t(v));}
 int main(int argc,char** argv) {
-  if(argc!=6)return 8;HANDLE mapping=parseHandle(argv[1]),requestEvent=parseHandle(argv[2]),responseEvent=parseHandle(argv[3]),parentWatch=parseHandle(argv[5]);
-  if(!mapping||!requestEvent||!responseEvent||!parentWatch||(std::strcmp(argv[4],"0")&&std::strcmp(argv[4],"1")))return 8;
+  if(argc!=8)return 8;HANDLE mapping=parseHandle(argv[1]),requestEvent=parseHandle(argv[2]),responseEvent=parseHandle(argv[3]),parentWatch=parseHandle(argv[5]),asyncReady=parseHandle(argv[6]),asyncProgress=parseHandle(argv[7]);
+  if(!mapping||!requestEvent||!responseEvent||!parentWatch||!asyncReady||!asyncProgress||(std::strcmp(argv[4],"0")&&std::strcmp(argv[4],"1")))return 8;
   bool extended=argv[4][0]=='1';
-  struct Mapping {HANDLE h;uint8_t* p;~Mapping(){if(p)UnmapViewOfFile(p);CloseHandle(h);}} map{mapping,static_cast<uint8_t*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,MaxPayload))};
+  struct Mapping {HANDLE h;uint8_t* p;~Mapping(){if(p)UnmapViewOfFile(p);CloseHandle(h);}} map{mapping,static_cast<uint8_t*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,MappingBytes))};
   if(!map.p)return 8;
   auto path=sibling(); if(path.empty()||!verifyDll(path)) return 2;
   HMODULE dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -160,8 +162,34 @@ int main(int argc,char** argv) {
   if(!d3d)return 5;
   HANDLE in=GetStdHandle(STD_INPUT_HANDLE), out=GetStdHandle(STD_OUTPUT_HANDLE);
   bool hello=false; uint32_t previous=0; int rc=0; NativeDevice device;
+  auto* c=asyncControl(map.p);auto* ring=asyncBytes(map.p);std::vector<uint8_t> wrapped;
+  auto asyncFailure=[&](HRESULT hr){storeCounter(c->error,uint32_t(hr));SetEvent(asyncProgress);rc=9;};
   for(;;) {
-    Request q; if(!waitRequest(requestEvent,parentWatch)||!readAll(in,&q,sizeof(q))) break;
+    if(WaitForSingleObject(parentWatch,0)!=WAIT_TIMEOUT)break;
+    if(hello&&loadCounter(c->read)!=loadCounter(c->write)){
+      // Keep all native device work on this window-owning thread. A burst
+      // amortizes wakeups, then gives window messages and parent death a turn.
+      for(unsigned i=0;i<64;i++){
+        auto read=loadCounter(c->read),write=loadCounter(c->write);if(read==write)break;
+        BatchEntry entry{};if(!asyncPeek(ring,read,write,entry)){asyncFailure(E_FAIL);break;}
+        auto off=(read+uint32_t(sizeof(entry)))&(AsyncCapacity-1);const uint8_t* data=ring+off;
+        HRESULT hr=S_OK;
+        try{
+          if(entry.bytes>AsyncCapacity-off){wrapped.resize(entry.bytes);ringRead(ring,read+sizeof(entry),wrapped.data(),entry.bytes);data=wrapped.data();}
+          Request command;command.op=entry.op;command.bytes=entry.bytes;std::memcpy(command.args,entry.args,sizeof(entry.args));Response ignored;
+          hr=device.dispatch(d3d,command,{data,entry.bytes},ignored,map.p);
+        }catch(const std::bad_alloc&){hr=E_OUTOFMEMORY;}
+        if(FAILED(hr)){asyncFailure(hr);break;}
+        storeCounter(c->read,read+asyncRecordSize(entry.bytes));
+      }
+      if(!SetEvent(asyncProgress)){rc=9;break;}
+      if(rc||!pumpMessages())break;
+      continue;
+    }
+    auto wake=waitWork(requestEvent,asyncReady,parentWatch);
+    if(wake==WAIT_OBJECT_0+1)continue;
+    if(wake!=WAIT_OBJECT_0+2)break;
+    Request q; if(!readAll(in,&q,sizeof(q)))break;
     if(!valid(q)||q.serial!=previous+1||(!hello&&q.op!=Hello)||(hello&&q.op==Hello)) {rc=6; break;} previous=q.serial;
     if(q.bytes&&q.op<=Stop){rc=6;break;}
     PayloadView payload{map.p,q.bytes};
@@ -200,5 +228,5 @@ int main(int argc,char** argv) {
     r.status=uint32_t(hr); if(!writeAll(out,&r,sizeof(r))||!SetEvent(responseEvent)) {rc=7; break;}
     if(q.op==Stop) break;
   }
-  device.release();d3d->Release(); FreeLibrary(dll);CloseHandle(requestEvent);CloseHandle(responseEvent);CloseHandle(parentWatch);return rc;
+  device.release();d3d->Release(); FreeLibrary(dll);CloseHandle(requestEvent);CloseHandle(responseEvent);CloseHandle(parentWatch);CloseHandle(asyncReady);CloseHandle(asyncProgress);return rc;
 }

@@ -52,7 +52,7 @@ jobs:
         if: matrix.mode == 'arm64ec'
         run: |
           set -euo pipefail
-          c++ -std=c++17 -O2 tools/opt7-hybrid/test.cpp -o "$RUNNER_TEMP/opt7-test"
+          c++ -std=c++17 -O2 -pthread tools/opt7-hybrid/test.cpp -o "$RUNNER_TEMP/opt7-test"
           mapfile -t dlls < <(find "$RUNNER_TEMP/dxvk-wcp/build-ec" -type f -name d3d9.dll)
           mapfile -t x86dlls < <(find "$RUNNER_TEMP/dxvk-wcp/build-x86" -type f -name d3d9.dll)
           [[ ${#dlls[@]} == 1 && ${#x86dlls[@]} == 1 ]]
@@ -61,6 +61,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.mode == 'arm64ec'
         with:
-          name: DXVK-Opt7-Hybrid-Stage5-Experimental-NOT-WCP
+          name: DXVK-Opt7-Hybrid-Stage6-Experimental-NOT-WCP
           path: ${{ runner.temp }}/opt7-hybrid/
           if-no-files-found: error
