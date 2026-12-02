@@ -235,6 +235,13 @@ namespace dxvk {
     // Create the image on a host-visible memory type
     // in case it is going to be mapped directly.
     VkMemoryPropertyFlags memoryProperties = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+    imageInfo.useVma = Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE2D
+                    && m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_NONE
+                    && pDesc->BindFlags == D3D11_BIND_SHADER_RESOURCE
+                    && pDesc->MiscFlags == 0
+                    && pDesc->SampleDesc.Count == 1
+                    && !isMultiPlane;
     
     if (m_mapMode == D3D11_COMMON_TEXTURE_MAP_MODE_DIRECT)
       memoryProperties = GetMemoryFlags();

@@ -5,6 +5,8 @@
 #include "dxvk_device.h"
 #include "dxvk_memory.h"
 
+#include <vma/vk_mem_alloc.h>
+
 namespace dxvk {
   
   DxvkMemory::DxvkMemory() { }
@@ -35,7 +37,8 @@ namespace dxvk {
     m_memory  (std::exchange(other.m_memory, VkDeviceMemory(VK_NULL_HANDLE))),
     m_offset  (std::exchange(other.m_offset, 0)),
     m_length  (std::exchange(other.m_length, 0)),
-    m_mapPtr  (std::exchange(other.m_mapPtr, nullptr)) { }
+    m_mapPtr  (std::exchange(other.m_mapPtr, nullptr)),
+    m_vmaAllocation(std::exchange(other.m_vmaAllocation, nullptr)) { }
   
   
   DxvkMemory& DxvkMemory::operator = (DxvkMemory&& other) {
@@ -48,6 +51,7 @@ namespace dxvk {
     m_offset  = std::exchange(other.m_offset, 0);
     m_length  = std::exchange(other.m_length, 0);
     m_mapPtr  = std::exchange(other.m_mapPtr, nullptr);
+    m_vmaAllocation = std::exchange(other.m_vmaAllocation, nullptr);
     return *this;
   }
   
@@ -206,11 +210,56 @@ namespace dxvk {
       m_sparseMemoryTypes = determineSparseMemoryTypes(device);
 
     determineBufferUsageFlagsPerMemoryType();
+
+    if (device->config().enableVmaTextures)
+      initVma();
   }
   
   
   DxvkMemoryAllocator::~DxvkMemoryAllocator() {
-    
+    if (m_vma) {
+      Logger::info(str::format("DXVK VMA: texture allocations=", m_vmaTextureAllocations,
+        ", fallbacks=", m_vmaTextureFallbacks));
+      vmaDestroyAllocator(m_vma);
+    }
+  }
+
+
+  DxvkMemory DxvkMemoryAllocator::bindVmaTexture(VkImage image) {
+    if (!m_vma)
+      return DxvkMemory();
+
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+
+    VmaAllocationCreateInfo createInfo = { };
+    createInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+
+    VmaAllocation allocation = nullptr;
+    VmaAllocationInfo info = { };
+    VkResult result = vmaAllocateMemoryForImage(m_vma, image, &createInfo, &allocation, &info);
+
+    if (result == VK_SUCCESS) {
+      result = vmaBindImageMemory(m_vma, allocation, image);
+
+      if (result == VK_SUCCESS) {
+        auto* type = &m_memTypes[info.memoryType];
+        DxvkMemory memory(this, nullptr, type, VK_NULL_HANDLE,
+          info.deviceMemory, info.offset, info.size, nullptr);
+        memory.m_vmaAllocation = allocation;
+        type->heap->stats.memoryUsed += info.size;
+        m_device->notifyMemoryUse(type->heapId, info.size);
+        m_vmaTextureAllocations += 1;
+        return memory;
+      }
+
+      vmaFreeMemory(m_vma, allocation);
+    }
+
+    if (++m_vmaTextureFallbacks == 1)
+      Logger::warn(str::format("DXVK VMA: texture allocation or bind failed (",
+        result, "), falling back to the DXVK allocator"));
+
+    return DxvkMemory();
   }
   
   
@@ -498,7 +547,9 @@ namespace dxvk {
     std::lock_guard<dxvk::mutex> lock(m_mutex);
     memory.m_type->heap->stats.memoryUsed -= memory.m_length;
 
-    if (memory.m_chunk != nullptr) {
+    if (memory.m_vmaAllocation) {
+      vmaFreeMemory(m_vma, memory.m_vmaAllocation);
+    } else if (memory.m_chunk != nullptr) {
       this->freeChunkMemory(
         memory.m_type,
         memory.m_chunk,

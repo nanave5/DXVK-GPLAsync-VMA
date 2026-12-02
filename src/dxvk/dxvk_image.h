@@ -69,6 +69,8 @@ namespace dxvk {
 
     // Shared handle info
     DxvkSharedHandleInfo sharing;
+
+    bool useVma = false;
   };
   
   

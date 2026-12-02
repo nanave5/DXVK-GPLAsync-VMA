@@ -61,6 +61,17 @@ namespace dxvk {
     VkImageMemoryRequirementsInfo2 memoryRequirementInfo = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 };
     memoryRequirementInfo.image = m_image.image;
 
+    if (createInfo.useVma
+     && createInfo.sharing.mode == DxvkSharedHandleMode::None
+     && !(info.flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)
+     && info.tiling == VK_IMAGE_TILING_OPTIMAL
+     && memFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+      m_image.memory = memAlloc.bindVmaTexture(m_image.image);
+
+      if (m_image.memory)
+        return;
+    }
+
     if (!(info.flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT)) {
       // Get memory requirements for the image and ask driver
       // whether we need to use a dedicated allocation.
@@ -110,12 +121,16 @@ namespace dxvk {
       if (isGpuWritable)
         hints.set(DxvkMemoryFlag::GpuWritable);
 
-      m_image.memory = memAlloc.alloc(memoryRequirements, memoryProperties, hints);
+      try {
+        m_image.memory = memAlloc.alloc(memoryRequirements, memoryProperties, hints);
 
-      // Try to bind the allocated memory slice to the image
-      if (m_vkd->vkBindImageMemory(m_vkd->device(), m_image.image,
-          m_image.memory.memory(), m_image.memory.offset()) != VK_SUCCESS)
-        throw DxvkError("DxvkImage::DxvkImage: Failed to bind device memory");
+        if (m_vkd->vkBindImageMemory(m_vkd->device(), m_image.image,
+            m_image.memory.memory(), m_image.memory.offset()) != VK_SUCCESS)
+          throw DxvkError("DxvkImage::DxvkImage: Failed to bind device memory");
+      } catch (...) {
+        m_vkd->vkDestroyImage(m_vkd->device(), m_image.image, nullptr);
+        throw;
+      }
     } else {
       // Initialize sparse info. We do not immediately bind the metadata
       // aspects of the image here, the caller needs to explicitly do that.

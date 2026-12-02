@@ -1,3 +1,41 @@
+# DXVK-GPLAsync-VMA
+
+Experimento de alocação para o DXVK GPLAsync 2.4.1-1. A base é o
+[DXVK v2.4.1](https://github.com/doitsujin/dxvk/tree/v2.4.1) com os
+[patches da release do Ph42oN](https://gitlab.com/Ph42oN/dxvk-gplasync/-/tags/v2.4.1-1).
+O código do VMA 3.1.0 e sua licença MIT estão em `include/vma/`.
+As quatro dependências da árvore original já estão incluídas.
+
+## Testar o VMA
+
+O alocador original continua sendo o padrão. Para testar o VMA, adicione a
+seguinte opção ao `dxvk.conf` do jogo.
+
+```ini
+dxvk.enableVmaTextures = True
+```
+
+A opção cobre texturas 2D D3D11 amostradas, sem compartilhamento, acesso
+direto pela CPU ou MSAA. O VMA é usado para alocar e vincular memória dessas
+imagens. Se essa alocação ou vinculação falhar, o DXVK tenta seu caminho
+original. O log registra a ativação, a primeira falha e, no encerramento
+normal, quantas texturas usaram o VMA e quantas voltaram ao alocador original.
+
+Para comparar, execute a mesma cena com `True` e `False`, mantendo a versão
+do Turnip e as configurações do jogo. Use `DXVK_HUD=memory,frametimes` para
+acompanhar a memória Vulkan e os tempos de quadro.
+
+## Compilar as DLLs
+
+Em Linux, com Meson, Ninja, MinGW-w64 e glslang instalados, rode:
+
+```bash
+mkdir -p dist
+./package-release.sh v2.4.1-1-vma ./dist
+```
+
+As instruções originais do DXVK seguem abaixo.
+
 # DXVK
 
 A Vulkan-based translation layer for Direct3D 8/9/10/11 which allows running 3D applications on Linux using Wine.

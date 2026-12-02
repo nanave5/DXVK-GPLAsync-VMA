@@ -2,6 +2,9 @@
 
 #include "dxvk_adapter.h"
 
+struct VmaAllocator_T;
+struct VmaAllocation_T;
+
 namespace dxvk {
   
   class DxvkMemoryAllocator;
@@ -194,6 +197,7 @@ namespace dxvk {
     VkDeviceSize          m_offset = 0;
     VkDeviceSize          m_length = 0;
     void*                 m_mapPtr = nullptr;
+    VmaAllocation_T*      m_vmaAllocation = nullptr;
     
     void free();
     
@@ -364,6 +368,10 @@ namespace dxvk {
             DxvkMemoryRequirements            req,
             DxvkMemoryProperties              info,
             DxvkMemoryFlags                   hints);
+
+    // Returns an empty slice if the experimental allocator is unavailable
+    // or cannot allocate and bind memory for this texture.
+    DxvkMemory bindVmaTexture(VkImage image);
     
     /**
      * \brief Queries memory stats
@@ -411,6 +419,17 @@ namespace dxvk {
     std::array<DxvkMemoryType, VK_MAX_MEMORY_TYPES> m_memTypes = { };
 
     uint32_t m_sparseMemoryTypes = 0u;
+
+    VmaAllocator_T* m_vma = nullptr;
+    uint64_t m_vmaTextureAllocations = 0;
+    uint64_t m_vmaTextureFallbacks = 0;
+
+    void initVma();
+
+    static void VKAPI_PTR onVmaAllocate(
+      VmaAllocator_T*, uint32_t type, VkDeviceMemory, VkDeviceSize size, void* user);
+    static void VKAPI_PTR onVmaFree(
+      VmaAllocator_T*, uint32_t type, VkDeviceMemory, VkDeviceSize size, void* user);
 
     DxvkMemory tryAlloc(
       const DxvkMemoryRequirements&           req,
