@@ -6,6 +6,7 @@
 #include "dxvk_pipelayout.h"
 #include "dxvk_recycler.h"
 #include "dxvk_stats.h"
+#include "dxvk_prewarm.h"
 
 namespace dxvk {
 
@@ -49,6 +50,8 @@ namespace dxvk {
 
     void addSet(VkDescriptorSet set);
 
+    void addUnusedSets(const VkDescriptorSet* sets, uint32_t count);
+
     void reset();
 
   private:
@@ -70,6 +73,15 @@ namespace dxvk {
   };
 
   
+  // A worker can allocate sets only from an unused, exclusively owned pool.
+  // The recording thread adopts the whole pool and its sets in one operation.
+  struct DxvkPreparedDescriptorSets {
+    static constexpr uint32_t BatchSize = 8;
+    VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, BatchSize> sets = {};
+    uint32_t count = 0;
+  };
+
   /**
    * \brief Descriptor pool
    *
@@ -172,7 +184,7 @@ namespace dxvk {
             VkDescriptorPool                    pool,
             VkDescriptorSetLayout               layout);
 
-    VkDescriptorPool addPool();
+    VkDescriptorPool addPool(VkDescriptorSetLayout layout);
 
   };
   
@@ -219,7 +231,8 @@ namespace dxvk {
      * creates a new one if necessary.
      * \returns The descriptor pool
      */
-    VkDescriptorPool createVulkanDescriptorPool();
+    VkDescriptorPool createVulkanDescriptorPool(VkDescriptorSetLayout layout,
+      DxvkPreparedDescriptorSets& prepared);
 
     /**
      * \brief Returns unused descriptor pool
@@ -241,6 +254,13 @@ namespace dxvk {
     dxvk::mutex                         m_mutex;
     std::array<VkDescriptorPool, 8>     m_vkPools;
     size_t                              m_vkPoolCount = 0;
+    // Valid only for m_vkPools[0], when count > 0. The worker never touches
+    // a pool already handed to a recording thread.
+    DxvkPreparedDescriptorSets          m_preparedSets;
+    DxvkPrewarmWorker                   m_prewarmWorker;
+
+    VkDescriptorPool createFreshVulkanDescriptorPool();
+    void prewarmVulkanDescriptorPool(VkDescriptorSetLayout layout);
 
   };
 

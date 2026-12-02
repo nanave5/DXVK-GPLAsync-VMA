@@ -217,6 +217,7 @@ namespace dxvk {
   
   
   DxvkMemoryAllocator::~DxvkMemoryAllocator() {
+    m_vmaPrewarmWorker.stop();
     if (m_vma) {
       Logger::info(str::format("DXVK VMA: allocations=", m_vmaAllocations,
         ", fallbacks=", m_vmaFallbacks));

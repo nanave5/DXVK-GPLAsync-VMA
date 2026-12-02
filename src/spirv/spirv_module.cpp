@@ -16,6 +16,12 @@ namespace dxvk {
   
   
   SpirvCodeBuffer SpirvModule::compile() {
+    auto result = compileHeader();
+    appendFunctionCode(result, m_code);
+    return result;
+  }
+
+  SpirvCodeBuffer SpirvModule::compileHeader() {
     SpirvCodeBuffer result;
     result.putHeader(m_version, m_id);
     result.append(m_capabilities);
@@ -28,18 +34,21 @@ namespace dxvk {
     result.append(m_annotations);
     result.append(m_typeConstDefs);
     result.append(m_variables);
+    return result;
+  }
 
+  void SpirvModule::appendFunctionCode(SpirvCodeBuffer& result, SpirvCodeBuffer& body) {
     // Perform some crude dead code elimination. In some cases, our compilers
     // may emit invalid code, such as an unreachable block branching to a loop's
     // continue block, but those cases cannot be reasonably detected up-front.
     std::unordered_set<uint32_t> reachableBlocks;
     std::unordered_set<uint32_t> mergeBlocks;
 
-    classifyBlocks(reachableBlocks, mergeBlocks);
+    classifyBlocks(body, reachableBlocks, mergeBlocks);
 
     bool reachable = true;
 
-    for (auto ins : m_code) {
+    for (auto ins : body) {
       if (ins.opCode() == spv::OpFunctionEnd) {
         reachable = true;
         result.append(ins);
@@ -57,7 +66,6 @@ namespace dxvk {
       }
     }
 
-    return result;
   }
   
   
@@ -3935,6 +3943,7 @@ namespace dxvk {
 
 
   void SpirvModule::classifyBlocks(
+          SpirvCodeBuffer&                body,
           std::unordered_set<uint32_t>& reachableBlocks,
           std::unordered_set<uint32_t>& mergeBlocks) {
     std::unordered_multimap<uint32_t, uint32_t> branches;
@@ -3942,7 +3951,7 @@ namespace dxvk {
 
     uint32_t blockId = 0;
 
-    for (auto ins : m_code) {
+    for (auto ins : body) {
       switch (ins.opCode()) {
         case spv::OpLabel: {
           uint32_t id = ins.arg(1);

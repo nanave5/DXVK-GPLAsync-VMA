@@ -27,6 +27,11 @@ namespace dxvk {
   }
 
 
+  void DxvkDescriptorSetList::addUnusedSets(const VkDescriptorSet* sets, uint32_t count) {
+    m_sets.insert(m_sets.end(), sets, sets + count);
+  }
+
+
   void DxvkDescriptorSetList::reset() {
     m_next = 0;
   }
@@ -162,10 +167,7 @@ namespace dxvk {
     if (likely(pair != m_setMaps.end()))
       return &pair->second;
 
-    auto iter = m_setMaps.emplace(
-      std::piecewise_construct,
-      std::tuple(layout),
-      std::tuple());
+    auto iter = m_setMaps.try_emplace(layout);
 
     for (uint32_t i = 0; i < DxvkDescriptorSets::SetCount; i++) {
       iter.first->second.sets[i] = (layout->getSetMask() & (1u << i))
@@ -183,10 +185,7 @@ namespace dxvk {
     if (pair != m_setLists.end())
       return &pair->second;
 
-    auto iter = m_setLists.emplace(
-      std::piecewise_construct,
-      std::tuple(layout),
-      std::tuple());
+    auto iter = m_setLists.try_emplace(layout);
     return &iter.first->second;
   }
 
@@ -200,9 +199,17 @@ namespace dxvk {
       if (!m_descriptorPools.empty())
         set = allocSetFromPool(m_descriptorPools.back(), layout);
 
-      if (!set)
-        set = allocSetFromPool(addPool(), layout);
+      if (!set) {
+        VkDescriptorPool pool = addPool(layout);
+        // addPool may have supplied an already allocated batch of this layout.
+        set = list->alloc();
+        if (set)
+          return set;
+        set = allocSetFromPool(pool, layout);
+      }
 
+      if (!set)
+        throw DxvkError("DxvkDescriptorPool: Failed to allocate descriptor set");
       list->addSet(set);
       m_setsAllocated += 1;
     }
@@ -230,9 +237,14 @@ namespace dxvk {
   }
 
 
-  VkDescriptorPool DxvkDescriptorPool::addPool() {
-    VkDescriptorPool pool = m_manager->createVulkanDescriptorPool();
+  VkDescriptorPool DxvkDescriptorPool::addPool(VkDescriptorSetLayout layout) {
+    DxvkPreparedDescriptorSets prepared;
+    VkDescriptorPool pool = m_manager->createVulkanDescriptorPool(layout, prepared);
     m_descriptorPools.push_back(pool);
+    if (prepared.count) {
+      getSetList(prepared.layout)->addUnusedSets(prepared.sets.data(), prepared.count);
+      m_setsAllocated += prepared.count;
+    }
     return pool;
   }
 
@@ -251,6 +263,7 @@ namespace dxvk {
 
 
   DxvkDescriptorManager::~DxvkDescriptorManager() {
+    m_prewarmWorker.stop();
     auto vk = m_device->vkd();
 
     for (size_t i = 0; i < m_vkPoolCount; i++)
@@ -281,15 +294,84 @@ namespace dxvk {
   }
 
 
-  VkDescriptorPool DxvkDescriptorManager::createVulkanDescriptorPool() {
-    auto vk = m_device->vkd();
-
-    { std::lock_guard lock(m_mutex);
-
-      if (m_vkPoolCount)
-        return m_vkPools[--m_vkPoolCount];
+  VkDescriptorPool DxvkDescriptorManager::createVulkanDescriptorPool(
+    VkDescriptorSetLayout layout, DxvkPreparedDescriptorSets& prepared) {
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    [[maybe_unused]] bool needsSpare = false;
+    {
+      std::lock_guard lock(m_mutex);
+      if (m_vkPoolCount) {
+        pool = m_vkPools[--m_vkPoolCount];
+        if (!m_vkPoolCount)
+          prepared = std::exchange(m_preparedSets, DxvkPreparedDescriptorSets());
+      }
+      needsSpare = !m_vkPoolCount;
     }
+    // If the next allocation has a different layout, discard the speculative
+    // sets before use so that they cannot exhaust the pool's capacity.
+    if (prepared.count && prepared.layout != layout) {
+      auto vk = m_device->vkd();
+      if (vk->vkResetDescriptorPool(vk->device(), pool, 0) != VK_SUCCESS) {
+        vk->vkDestroyDescriptorPool(vk->device(), pool, nullptr);
+        m_device->addStatCtr(DxvkStatCounter::DescriptorPoolCount, uint64_t(-1ll));
+        pool = VK_NULL_HANDLE;
+      }
+      prepared = {};
+    }
+    if (!pool)
+      pool = createFreshVulkanDescriptorPool();
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    static const bool prewarmEnabled = env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") != "0";
+    if (prewarmEnabled && needsSpare && m_contextType == DxvkContextType::Primary)
+      m_prewarmWorker.request([this, layout] { prewarmVulkanDescriptorPool(layout); });
+#else
+    (void)layout;
+#endif
+    return pool;
+  }
 
+  void DxvkDescriptorManager::prewarmVulkanDescriptorPool(VkDescriptorSetLayout layout) {
+    if (m_device->hasUploadMemoryPressure())
+      return;
+    {
+      std::lock_guard lock(m_mutex);
+      if (m_vkPoolCount)
+        return;
+    }
+    // Only this worker owns the freshly created pool. Allocation from a
+    // VkDescriptorPool requires external synchronization; never allocate
+    // concurrently with the recording or recycling threads on the same pool.
+    const bool prepareSets = env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTOR_SETS") != "0";
+    auto pool = createFreshVulkanDescriptorPool();
+    auto vk = m_device->vkd();
+    DxvkPreparedDescriptorSets prepared;
+    if (layout && prepareSets) {
+      prepared.layout = layout;
+      std::array<VkDescriptorSetLayout, DxvkPreparedDescriptorSets::BatchSize> layouts;
+      layouts.fill(layout);
+      VkDescriptorSetAllocateInfo info = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+      info.descriptorPool = pool;
+      info.descriptorSetCount = layouts.size();
+      info.pSetLayouts = layouts.data();
+      if (vk->vkAllocateDescriptorSets(vk->device(), &info, prepared.sets.data()) == VK_SUCCESS)
+        prepared.count = layouts.size();
+    }
+    {
+      std::lock_guard lock(m_mutex);
+      if (!m_vkPoolCount) {
+        m_preparedSets = prepared;
+        m_vkPools[m_vkPoolCount++] = pool;
+        return;
+      }
+    }
+    // Another pool was recycled during creation. Do not grow the reserve.
+    vk->vkDestroyDescriptorPool(vk->device(), pool, nullptr);
+    if (m_contextType == DxvkContextType::Primary)
+      m_device->addStatCtr(DxvkStatCounter::DescriptorPoolCount, uint64_t(-1ll));
+  }
+
+  VkDescriptorPool DxvkDescriptorManager::createFreshVulkanDescriptorPool() {
+    auto vk = m_device->vkd();
     // Samplers and uniform buffers may be special on some implementations
     // so we should allocate space for a reasonable number of both, but
     // assume that all other descriptor types share pool memory.

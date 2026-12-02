@@ -45,8 +45,10 @@ namespace dxvk {
 
   DxvkShader::DxvkShader(
     const DxvkShaderCreateInfo&   info,
-          SpirvCodeBuffer&&       spirv)
-  : m_info(info), m_code(spirv), m_bindings(info.stage) {
+          SpirvCodeBuffer&&       spirv,
+          bool                    allowDeferredCompression,
+          SpirvCodeBuffer&&       functionCode)
+  : m_info(info), m_bindings(info.stage) {
     m_info.uniformData = nullptr;
     m_info.bindings = nullptr;
 
@@ -82,6 +84,19 @@ namespace dxvk {
     std::vector<uint32_t> sampleMaskIds;
 
     SpirvCodeBuffer code = std::move(spirv);
+    // The function body cannot affect the existing reflection pass, which
+    // stops at OpFunction. Defer CFG cleanup and final assembly, not DXBC/DXSO
+    // decoding, validation, resource reflection or constant extraction.
+    bool deferBody = false;
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    static const bool asyncFinalize = env::getEnvVar("DXVK_OPT7_ASYNC_FINALIZE") != "0";
+    deferBody = asyncFinalize && functionCode.size() >= 4096
+      && code.size() + functionCode.size() <= (1u << 20);
+#endif
+    if (!deferBody && functionCode.size()) {
+      SpirvModule::appendFunctionCode(code, functionCode);
+      functionCode = SpirvCodeBuffer();
+    }
     uint32_t o1VarId = 0;
     
     for (auto ins : code) {
@@ -182,6 +197,23 @@ namespace dxvk {
     // Don't set pipeline library flag if the shader
     // doesn't actually support pipeline libraries
     m_needsLibraryCompile = canUsePipelineLibrary(true);
+
+    // Preserve synchronous validation and reflection. Final function assembly
+    // and lossless storage compression may be deferred on ARM64EC.
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_COMPRESSION") != "0";
+    const bool compressDeferred = enabled && allowDeferredCompression;
+    const bool defer = compressDeferred
+      && code.size() >= 4096 && code.size() <= (1u << 20);
+#else
+    const bool defer = false;
+    const bool compressDeferred = false;
+    (void)allowDeferredCompression;
+#endif
+    if (deferBody)
+      m_code.initializeDeferred(std::move(code), std::move(functionCode), compressDeferred);
+    else
+      m_code.initialize(std::move(code), defer);
   }
 
 
@@ -193,7 +225,7 @@ namespace dxvk {
   SpirvCodeBuffer DxvkShader::getCode(
     const DxvkBindingLayoutObjects*   layout,
     const DxvkShaderModuleCreateInfo& state) const {
-    SpirvCodeBuffer spirvCode = m_code.decompress();
+    SpirvCodeBuffer spirvCode = m_code.read();
     uint32_t* code = spirvCode.data();
     
     // Remap resource binding IDs
@@ -265,7 +297,7 @@ namespace dxvk {
 
 
   void DxvkShader::dump(std::ostream& outputStream) const {
-    m_code.decompress().store(outputStream);
+    m_code.read().store(outputStream);
   }
 
 

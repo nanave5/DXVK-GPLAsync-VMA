@@ -12,7 +12,8 @@ namespace dxvk {
     const DxvkShaderKey*  pShaderKey,
     const DxbcModuleInfo* pDxbcModuleInfo,
     const void*           pShaderBytecode,
-          size_t          BytecodeLength) {
+          size_t          BytecodeLength,
+          Rc<DxvkShader>  prefetched) {
     const std::string name = pShaderKey->toString();
     Logger::debug(str::format("Compiling shader ", name));
     
@@ -29,25 +30,29 @@ namespace dxvk {
         std::ios_base::binary | std::ios_base::trunc));
     }
 
-    // Error out if the shader is invalid
-    DxbcModule module(reader);
-    auto programInfo = module.programInfo();
+    if (prefetched != nullptr) {
+      m_shader = std::move(prefetched);
+    } else {
+      // Error out if the shader is invalid
+      DxbcModule module(reader);
+      auto programInfo = module.programInfo();
 
-    if (!programInfo)
-      throw DxvkError("Invalid shader binary.");
+      if (!programInfo)
+        throw DxvkError("Invalid shader binary.");
 
-    // Decide whether we need to create a pass-through
-    // geometry shader for vertex shader stream output
-    bool passthroughShader = pDxbcModuleInfo->xfb != nullptr
-      && (programInfo->type() == DxbcProgramType::VertexShader
-       || programInfo->type() == DxbcProgramType::DomainShader);
+      // Decide whether we need to create a pass-through
+      // geometry shader for vertex shader stream output
+      bool passthroughShader = pDxbcModuleInfo->xfb != nullptr
+        && (programInfo->type() == DxbcProgramType::VertexShader
+         || programInfo->type() == DxbcProgramType::DomainShader);
 
-    if (programInfo->shaderStage() != pShaderKey->type() && !passthroughShader)
-      throw DxvkError("Mismatching shader type.");
+      if (programInfo->shaderStage() != pShaderKey->type() && !passthroughShader)
+        throw DxvkError("Mismatching shader type.");
 
-    m_shader = passthroughShader
-      ? module.compilePassthroughShader(*pDxbcModuleInfo, name)
-      : module.compile                 (*pDxbcModuleInfo, name);
+      m_shader = passthroughShader
+        ? module.compilePassthroughShader(*pDxbcModuleInfo, name)
+        : module.compile                 (*pDxbcModuleInfo, name);
+    }
     m_shader->setShaderKey(*pShaderKey);
     
     if (dumpPath.size() != 0) {
@@ -82,7 +87,50 @@ namespace dxvk {
 
   
   D3D11ShaderModuleSet:: D3D11ShaderModuleSet() { }
-  D3D11ShaderModuleSet::~D3D11ShaderModuleSet() { }
+  D3D11ShaderModuleSet::~D3D11ShaderModuleSet() {
+    m_prefetchWorker.stop();
+  }
+
+
+  void D3D11ShaderModuleSet::PrefetchVertexShader(
+    const DxbcOptions& options, const void* bytecode, size_t length) noexcept {
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    try {
+      static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") != "0";
+      if (!enabled || !bytecode || length < 256 || length > (1u << 20))
+        return;
+      const DxvkShaderKey key(VK_SHADER_STAGE_VERTEX_BIT, Sha1Hash::compute(bytecode, length));
+      {
+        std::lock_guard lock(m_mutex);
+        if (m_modules.find(key) != m_modules.end() ||
+            (m_prefetchedShader != nullptr && m_prefetchedShader->getShaderKey().eq(key)))
+          return;
+      }
+      // The application owns the bytecode only for the duration of the API call.
+      std::vector<char> owned(length);
+      std::memcpy(owned.data(), bytecode, length);
+      m_prefetchWorker.request([this, key, options, owned = std::move(owned)] {
+        DxbcReader reader(owned.data(), owned.size());
+        DxbcModule module(reader);
+        const auto program = module.programInfo();
+        // Input layouts may contain a signature alone, or a non-VS shader.
+        if (!program || program->type() != DxbcProgramType::VertexShader)
+          return;
+        DxbcModuleInfo info = { options, nullptr, nullptr };
+        auto shader = module.compile(info, key.toString());
+        shader->setShaderKey(key);
+        // No device calls, buffer allocations or pipeline registrations here.
+        std::lock_guard lock(m_mutex);
+        if (m_modules.find(key) == m_modules.end())
+          m_prefetchedShader = std::move(shader);
+      });
+    } catch (...) {
+      // Speculation must not change the result of CreateInputLayout.
+    }
+#else
+    (void)options; (void)bytecode; (void)length;
+#endif
+  }
   
   
   HRESULT D3D11ShaderModuleSet::GetShaderModule(
@@ -92,6 +140,7 @@ namespace dxvk {
     const void*               pShaderBytecode,
           size_t              BytecodeLength,
           D3D11CommonShader*  pShader) {
+    Rc<DxvkShader> prefetched;
     // Use the shader's unique key for the lookup
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       
@@ -100,6 +149,11 @@ namespace dxvk {
         *pShader = entry->second;
         return S_OK;
       }
+      if (!pDxbcModuleInfo->tess && !pDxbcModuleInfo->xfb
+          && pDevice->GetOptions()->shaderDumpPath.empty()
+          && m_prefetchedShader != nullptr
+          && m_prefetchedShader->getShaderKey().eq(*pShaderKey))
+        prefetched = std::exchange(m_prefetchedShader, Rc<DxvkShader>());
     }
     
     // This shader has not been compiled yet, so we have to create a
@@ -108,7 +162,7 @@ namespace dxvk {
     
     try {
       module = D3D11CommonShader(pDevice, pShaderKey,
-        pDxbcModuleInfo, pShaderBytecode, BytecodeLength);
+        pDxbcModuleInfo, pShaderBytecode, BytecodeLength, std::move(prefetched));
     } catch (const DxvkError& e) {
       Logger::err(e.message());
       return E_INVALIDARG;
@@ -120,6 +174,8 @@ namespace dxvk {
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       
       auto status = m_modules.insert({ *pShaderKey, module });
+      if (m_prefetchedShader != nullptr && m_prefetchedShader->getShaderKey().eq(*pShaderKey))
+        m_prefetchedShader = nullptr;
       if (!status.second) {
         *pShader = status.first->second;
         return S_OK;

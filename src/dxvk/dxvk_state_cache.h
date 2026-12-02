@@ -80,6 +80,7 @@ namespace dxvk {
 
     struct WorkerItem {
       DxvkGraphicsPipelineShaders gp;
+      Rc<DxvkShader> registration;
     };
 
     DxvkDevice*                       m_device;
@@ -128,6 +129,8 @@ namespace dxvk {
     void mapShaderToPipeline(
       const DxvkShaderKey&            shader,
       const DxvkStateCacheKey&        key);
+
+    void registerShaderInternal(const Rc<DxvkShader>& shader);
 
     void compilePipelines(
       const WorkerItem&               item);

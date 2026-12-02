@@ -234,7 +234,7 @@ namespace dxvk {
     if (m_programInfo.type() == DxsoProgramTypes::PixelShader)
       info.flatShadingInputs = m_ps.flatShadingMask;
 
-    return new DxvkShader(info, m_module.compile());
+    return new DxvkShader(info, m_module.compileHeader(), true, m_module.takeFunctionCode());
   }
 
   void DxsoCompiler::emitInit() {

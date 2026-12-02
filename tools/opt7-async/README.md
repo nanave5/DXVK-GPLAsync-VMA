@@ -1,0 +1,28 @@
+# Opt7 Async (normal DXVK, not Hybrid)
+
+Based on the compiled Opt6 source with Opt1–6 and the two LLVM-MinGW fixes.
+ARM64EC application DXBC/DXSO shaders between 4 KiB and 1 MiB can keep immutable raw SPIR-V while the existing compiler workers compress it. A first draw may read raw data without waiting for compression. Compression is lossless; pipeline keys, validation and feature checks are unchanged. The queue includes in-flight jobs in its 8 MiB / 128 job budget; when saturated, storage compression runs inline. Small/internal shaders use the original immediate compression path. Pipeline compilation jobs take priority within each worker's eligible priorities.
+
+ARM64EC state-cache registration is queued to the existing cache worker (up to 256 pending jobs before inline lookup); duplicate registrations are ignored. Cache file writes are grouped (up to 32 records per flush or when the queue empties) on both builds, and accepted writes drain at normal shutdown. Cache worker stops before pipeline compiler workers.
+
+Settings (enabled by default on ARM64EC only):
+- `DXVK_OPT7_ASYNC_COMPRESSION=0` disables deferred compression.
+- `DXVK_OPT7_ASYNC_CACHE=0` disables deferred cache registration.
+- GPLAsync and the existing DXVK_ASYNC / DXVK_GPLASYNCCACHE settings remain unchanged.
+
+## Async2
+
+- `DXVK_OPT7_ASYNC_FINALIZE=0`: disable deferred SPIR-V function assembly. On ARM64EC, for application shader bodies from 4 KiB up to 1 MiB total code, the CFG reachability pass, dead-block removal and final function assembly can execute on the existing pipeline workers. Shader header/metadata, DXBC/DXSO decoding, validation, resource reflection and D3D9 constants remain synchronous. If a pipeline requests the shader before a worker finishes, the first use completes the assembly under the shader storage mutex. The existing queue budget includes both the header and body. Disabling compression does not disable finalization. This is partial asynchronous translation, not a fully deferred CreateShader implementation.
+- `DXVK_OPT7_ASYNC_VMA=0`: disable speculative VMA upload-pool prewarm. After the first successful eligible upload allocation, one low-priority worker may reserve and release one 8 MiB block in the observed memory type's existing upload pool. Requires VK_EXT_memory_budget and at least 64 MiB reported headroom, no detected upload memory pressure, and only one existing block. VMA may retain or release that block. No unbounded allocation or replacement of the original allocation path. All allocator calls keep the external synchronization mutex.
+- `DXVK_OPT7_ASYNC_DESCRIPTORS=0`: disable descriptor-pool prewarm. When a primary context consumes its last cached pool, a low-priority worker can prepare one extra unused pool in the background; if a pool is returned during creation, the new pool is destroyed. Skip prewarm under detected upload memory pressure. Descriptor set allocation and updates remain on the recording thread, since their layouts, contents, and lifetime are command-dependent.
+
+All three options default to enabled on ARM64EC. Prewarm workers have at most one task each, are lazy-started, and are stopped before their owner is destroyed. First-use waits/normal allocations remain necessary on a cache miss. No hybrid bridge or IPC is introduced. No performance guarantee without in-game testing.
+
+`bash tools/opt7-async/test.sh` exercises actual SPIR-V storage and compression, including concurrent readers, deferred CFG assembly, queue bounds, and worker shutdown. CI also runs the test on AArch64 under QEMU and builds architecture-verified WCPs. Full Windows ARM64EC build and runtime validation require the configured CI and a compatible Wine/FEX runtime.
+
+## Async3
+
+- `DXVK_OPT7_ASYNC_DXBC=0` disables speculative vertex shader translation. If a successful D3D11 `CreateInputLayout` call provides a complete VS (256 bytes to 1 MiB), a bounded worker copies its bytecode and performs DXBC analysis, translation and shader object construction before the matching `CreateVertexShader` call. Signature-only inputs are ignored. The key includes the shader stage and full bytecode SHA-1, and the device's immutable VS options are copied. Only one completed result and one in-flight task are retained. A completed matching result avoids translation on the game thread; a miss uses the original synchronous validation and translation. Constant buffers, shader registration, device feature checks and API error reporting remain on the original path. Disabled while shader dumping is active. This does not make all DXBC creation asynchronous, and does not change DXSO decoding.
+- `DXVK_OPT7_ASYNC_DESCRIPTOR_SETS=0` disables preallocation of individual sets. In addition to Async2's pool prewarm, the worker can allocate up to eight sets of the last requested layout from the unused spare pool. Exclusive pool ownership is transferred to the recording context under the manager mutex; no concurrent allocation/reset of the same pool. A mismatch resets the spare before use. The layouts are retained by the device for its lifetime. Resource-dependent writes and updates remain on the recording thread. Requires `DXVK_OPT7_ASYNC_DESCRIPTORS` to be enabled.
+- Both are enabled by default only on ARM64EC. A busy worker never blocks the caller to accept speculation. The usual synchronous path is retained on a miss; the API does not return success before required validation. No hybrid IPC is included.
+- The test script now checks the actual descriptor set list's cursor, append and reset behavior, in addition to the existing storage and worker tests. A real Vulkan driver/Wine runtime is still needed for testing pool handoff and shader creation in-game.

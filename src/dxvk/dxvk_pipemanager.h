@@ -108,6 +108,8 @@ namespace dxvk {
      */
     void stopWorkers();
 
+    void queueShaderCompression(const Rc<DxvkShader>& shader);
+
   private:
 
     struct PipelineEntry {
@@ -138,6 +140,14 @@ namespace dxvk {
 
     dxvk::mutex                       m_lock;
     std::array<PipelineBucket, 3>     m_buckets;
+
+    struct CompressionEntry {
+      Rc<DxvkShader> shader;
+      size_t bytes = 0;
+    };
+    std::queue<CompressionEntry> m_compressionQueue;
+    size_t m_compressionBytes = 0;
+    size_t m_compressionJobs = 0;
 
     bool                              m_workersRunning = false;
     std::vector<dxvk::thread>         m_workers;

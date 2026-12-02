@@ -32,6 +32,21 @@ namespace dxvk {
     Logger::info("DXVK Opt6 CPU: x86");
 #endif
     Logger::info("DXVK Opt6 NEON: " DXVK_OPT6_NEON_STATUS);
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    Logger::info(str::format("DXVK Opt7 Async3 speculative DXBC: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 Async3 descriptor sets: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") == "0" ||
+      env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTOR_SETS") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 async SPIR-V finalization: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_FINALIZE") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 async VMA prewarm: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_VMA") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 async descriptor pool prewarm: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 async SPIR-V storage compression: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_COMPRESSION") == "0" ? "disabled" : "enabled"));
+#endif
 
     wsi::init();
 

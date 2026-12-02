@@ -187,7 +187,47 @@ namespace dxvk {
       return DxvkMemory();
     }
 
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    static const bool prewarmEnabled = env::getEnvVar("DXVK_OPT7_ASYNC_VMA") != "0";
+    if (prewarmEnabled && !m_vmaPrewarmRequested && m_device->features().extMemoryBudget) {
+      m_vmaPrewarmRequested = m_vmaPrewarmWorker.request([this, memoryType, alignment = req.alignment] {
+        prewarmVmaUploadPool(memoryType, alignment);
+      });
+    }
+#endif
     return finishVmaAllocation(status, allocation, info);
+  }
+
+
+  void DxvkMemoryAllocator::prewarmVmaUploadPool(uint32_t memoryType, VkDeviceSize alignment) {
+    // VMA was created with EXTERNALLY_SYNCHRONIZED; never bypass m_mutex.
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+    if (!m_vma || checkUploadMemoryPressure())
+      return;
+    auto pool = m_vmaUploadPools[memoryType];
+    if (!pool)
+      return;
+    VmaStatistics stats = { };
+    vmaGetPoolStatistics(m_vma, pool, &stats);
+    constexpr VkDeviceSize blockSize = 8ull << 20;
+    if (stats.blockCount != 1 || !stats.allocationCount)
+      return;
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = { };
+    vmaGetHeapBudgets(m_vma, budgets);
+    const auto& budget = budgets[m_memTypes[memoryType].heapId];
+    if (budget.budget <= budget.usage || budget.budget - budget.usage < (64ull << 20))
+      return;
+    // Reserve at most one extra block in the existing upload pool. VMA may
+    // keep the empty block for reuse or release it according to its policy.
+    VkMemoryRequirements req = { blockSize, alignment, 1u << memoryType };
+    VmaAllocationCreateInfo info = { };
+    info.pool = pool;
+    info.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+    VmaAllocation allocation = nullptr;
+    if (vmaAllocateMemory(m_vma, &req, &info, &allocation, nullptr) == VK_SUCCESS) {
+      vmaFreeMemory(m_vma, allocation);
+      Logger::debug("DXVK Opt7: VMA upload pool prewarm completed");
+    }
   }
 
 

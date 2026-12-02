@@ -63,6 +63,10 @@ namespace dxvk {
     
     SpirvCodeBuffer compile();
 
+    SpirvCodeBuffer compileHeader();
+    SpirvCodeBuffer takeFunctionCode() { return std::move(m_code); }
+    static void appendFunctionCode(SpirvCodeBuffer& result, SpirvCodeBuffer& body);
+
     size_t getInsertionPtr() {
       return m_code.getInsertionPtr();
     }
@@ -1328,7 +1332,8 @@ namespace dxvk {
     bool isInterfaceVar(
             spv::StorageClass       sclass) const;
 
-    void classifyBlocks(
+    static void classifyBlocks(
+            SpirvCodeBuffer&                body,
             std::unordered_set<uint32_t>& reachableBlocks,
             std::unordered_set<uint32_t>& mergeBlocks);
 

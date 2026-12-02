@@ -12,7 +12,7 @@ grep -Rq 'dxvk.enableVma' "$src/src" || { echo 'Missing Opt4 VMA source'; exit 1
 grep -Rq 'DxvkBufferUploadBatch' "$src/src" || { echo 'Missing Opt4 batching source'; exit 1; }
 grep -Rq 'dxvk.mobileGpuTuning' "$src/src" || { echo 'Missing Opt4 mobile source'; exit 1; }
 for t in meson ninja python3 zstd; do command -v "$t" >/dev/null; done
-out=$(realpath -m "${OPT5_OUT:-$src/opt6-output}"); mkdir -p "$out"
+out=$(realpath -m "${OPT5_OUT:-$src/opt7-async-output}"); mkdir -p "$out"
 # Source already contains Opt5/Opt6; do not mutate it at build time.
 [[ -f "$src/src/util/util_opt6_neon.h" ]]
 # Do not use -march=native, fast-math, AVX or relaxed floating point semantics.
@@ -49,9 +49,9 @@ EOF
 compile x86 i686-w64-mingw32 x86 i686
 if [[ $mode == all || $mode == x86 ]]; then
   compile x64 x86_64-w64-mingw32 x86_64 x86_64
-  python3 "$here/pack.py" X86-X64 "$out/build-x86" "$out/build-x64" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt6-X86-X64.wcp"
+  python3 "$here/pack.py" X86-X64 "$out/build-x86" "$out/build-x64" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async3-X86-X64.wcp"
 fi
 if [[ $mode == all || $mode == arm64ec ]]; then
   compile ec arm64ec-w64-mingw32 aarch64 aarch64
-  python3 "$here/pack.py" ARM64EC "$out/build-x86" "$out/build-ec" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt6-ARM64EC.wcp"
+  python3 "$here/pack.py" ARM64EC "$out/build-x86" "$out/build-ec" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async3-ARM64EC.wcp"
 fi

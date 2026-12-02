@@ -46,6 +46,30 @@ namespace dxvk {
   }
 
 
+  void DxvkPipelineWorkers::queueShaderCompression(const Rc<DxvkShader>& shader) {
+    const size_t bytes = shader->claimCodeCompression();
+    if (!bytes)
+      return;
+
+    // Include in-flight jobs in the budget, not only pending queue entries.
+    {
+      std::unique_lock lock(m_lock);
+      if (m_compressionJobs < 128 && bytes <= (8u << 20) - m_compressionBytes) {
+        this->startWorkers();
+        m_compressionQueue.push({ shader, bytes });
+        m_compressionBytes += bytes;
+        m_compressionJobs += 1;
+        notifyWorkers(DxvkPipelinePriority::High);
+        return;
+      }
+    }
+
+    // Backpressure: compress here rather than grow the raw-code backlog.
+    // This is not an architecture fallback and preserves identical shader code.
+    shader->compressCode();
+  }
+
+
   void DxvkPipelineWorkers::stopWorkers() {
     { std::unique_lock lock(m_lock);
 
@@ -62,6 +86,10 @@ namespace dxvk {
       worker.join();
 
     m_workers.clear();
+    // No worker can access the compression queue after the joins.
+    std::queue<CompressionEntry>().swap(m_compressionQueue);
+    m_compressionBytes = 0;
+    m_compressionJobs = 0;
   }
 
 
@@ -136,12 +164,15 @@ namespace dxvk {
 
     while (true) {
       PipelineEntry entry;
+      CompressionEntry compression;
 
       { std::unique_lock lock(m_lock);
         auto& bucket = m_buckets[maxPriorityIndex];
 
         bucket.idleWorkers += 1;
-        bucket.cond.wait(lock, [this, maxPriorityIndex, &entry] {
+        bucket.cond.wait(lock, [this, maxPriorityIndex, &entry, &compression] {
+          if (!m_workersRunning)
+            return true;
           // Attempt to fetch a work item from the
           // highest-priority queue that is not empty
           for (uint32_t i = 0; i <= maxPriorityIndex; i++) {
@@ -152,7 +183,13 @@ namespace dxvk {
             }
           }
 
-          return !m_workersRunning;
+          // Pipeline work always takes precedence over storage compression.
+          if (!m_compressionQueue.empty()) {
+            compression = std::move(m_compressionQueue.front());
+            m_compressionQueue.pop();
+            return true;
+          }
+          return false;
         });
 
         bucket.idleWorkers -= 1;
@@ -161,6 +198,19 @@ namespace dxvk {
         // more important in this case.
         if (!m_workersRunning)
           break;
+      }
+
+      if (compression.shader != nullptr) {
+        try {
+          compression.shader->compressCode();
+        } catch (const std::bad_alloc&) {
+          // Raw SPIR-V remains valid if compression cannot allocate memory.
+          Logger::warn("DXVK Opt7: deferred SPIR-V compression allocation failed");
+        }
+        std::unique_lock lock(m_lock);
+        m_compressionBytes -= compression.bytes;
+        m_compressionJobs -= 1;
+        continue;
       }
 
       if (entry.pipelineLibrary) {
@@ -351,6 +401,7 @@ namespace dxvk {
     }
 
     m_stateCache.registerShader(shader);
+    m_workers.queueShaderCompression(shader);
   }
 
 
@@ -384,8 +435,8 @@ namespace dxvk {
 
 
   void DxvkPipelineManager::stopWorkerThreads() {
-    m_workers.stopWorkers();
     m_stateCache.stopWorkers();
+    m_workers.stopWorkers();
   }
 
 

@@ -98,7 +98,9 @@ namespace dxvk {
     
     DxvkShader(
       const DxvkShaderCreateInfo&   info,
-            SpirvCodeBuffer&&       spirv);
+            SpirvCodeBuffer&&       spirv,
+            bool                    allowDeferredCompression = false,
+            SpirvCodeBuffer&&       functionCode = SpirvCodeBuffer());
 
     ~DxvkShader();
     
@@ -160,8 +162,12 @@ namespace dxvk {
      * \brief Gets raw code without modification
      */
     SpirvCodeBuffer getRawCode() const {
-      return m_code.decompress();
+      return m_code.read();
     }
+
+    size_t claimCodeCompression() { return m_code.claimCompression(); }
+
+    void compressCode() { m_code.compress(); }
 
     /**
      * \brief Patches code using given info
@@ -254,7 +260,7 @@ namespace dxvk {
     };
 
     DxvkShaderCreateInfo          m_info;
-    SpirvCompressedBuffer         m_code;
+    SpirvCodeStorage              m_code;
     
     DxvkShaderFlags               m_flags;
     DxvkShaderKey                 m_key;

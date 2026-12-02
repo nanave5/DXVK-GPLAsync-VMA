@@ -302,6 +302,8 @@ namespace dxvk {
 
     // Queue a job to write this pipeline to the cache
     std::unique_lock<dxvk::mutex> lock(m_writerLock);
+    if (m_stopThreads.load())
+      return;
 
     m_writerQueue.push({
       DxvkStateCacheEntryType::PipelineLibrary, shaders,
@@ -329,6 +331,8 @@ namespace dxvk {
 
     // Queue a job to write this pipeline to the cache
     std::unique_lock<dxvk::mutex> lock(m_writerLock);
+    if (m_stopThreads.load())
+      return;
 
     m_writerQueue.push({
       DxvkStateCacheEntryType::MonolithicPipeline,
@@ -340,7 +344,32 @@ namespace dxvk {
 
 
   void DxvkStateCache::registerShader(const Rc<DxvkShader>& shader) {
-    if (!m_enable)
+    if (!m_enable || m_stopThreads.load())
+      return;
+
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    // Cached pipeline discovery is a prewarm hint, not required for rendering.
+    static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_CACHE") != "0";
+    if (enabled) {
+      std::unique_lock<dxvk::mutex> lock(m_workerLock);
+      if (m_stopThreads.load())
+        return;
+      if (m_workerQueue.size() < 256) {
+        WorkerItem item;
+        item.registration = shader;
+        m_workerQueue.push(std::move(item));
+        createWorker();
+        m_workerCond.notify_one();
+        return;
+      }
+    }
+#endif
+    registerShaderInternal(shader);
+  }
+
+
+  void DxvkStateCache::registerShaderInternal(const Rc<DxvkShader>& shader) {
+    if (m_stopThreads.load())
       return;
 
     DxvkShaderKey key = shader->getShaderKey();
@@ -350,7 +379,8 @@ namespace dxvk {
     
     // Add the shader so we can look it up by its key
     std::unique_lock<dxvk::mutex> entryLock(m_entryLock);
-    m_shaderMap.insert({ key, shader });
+    if (!m_shaderMap.insert({ key, shader }).second)
+      return;
 
     // Deferred lock, don't stall workers unless we have to
     std::unique_lock<dxvk::mutex> workerLock;
@@ -370,6 +400,8 @@ namespace dxvk {
       if (!workerLock)
         workerLock = std::unique_lock<dxvk::mutex>(m_workerLock);
       
+      if (m_stopThreads.load())
+        return;
       m_workerQueue.push(item);
     }
 
@@ -761,7 +793,6 @@ namespace dxvk {
     stream.write(reinterpret_cast<char*>(&header), sizeof(header));
     stream.write(reinterpret_cast<char*>(&hash), sizeof(hash));
     stream.write(data.data(), data.size());
-    stream.flush();
   }
 
 
@@ -787,7 +818,10 @@ namespace dxvk {
         m_workerQueue.pop();
       }
 
-      compilePipelines(item);
+      if (item.registration != nullptr)
+        registerShaderInternal(item.registration);
+      else
+        compilePipelines(item);
     }
   }
 
@@ -796,9 +830,12 @@ namespace dxvk {
     env::setThreadName("dxvk-writer");
 
     std::ofstream file;
+    uint32_t pendingWrites = 0;
 
-    while (!m_stopThreads.load()) {
+    // Drain accepted cache writes at normal shutdown instead of losing them.
+    while (true) {
       DxvkStateCacheEntry entry;
+      bool queueEmpty = false;
 
       { std::unique_lock<dxvk::mutex> lock(m_writerLock);
 
@@ -812,13 +849,20 @@ namespace dxvk {
 
         entry = m_writerQueue.front();
         m_writerQueue.pop();
+        queueEmpty = m_writerQueue.empty();
       }
 
       if (!file.is_open())
         file = openCacheFileForWrite(false);
 
       writeCacheEntry(file, entry);
+      if (++pendingWrites >= 32 || queueEmpty) {
+        file.flush();
+        pendingWrites = 0;
+      }
     }
+    if (file.is_open())
+      file.flush();
   }
 
 

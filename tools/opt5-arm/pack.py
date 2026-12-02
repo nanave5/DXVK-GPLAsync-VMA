@@ -42,8 +42,8 @@ def package(mode, x86, wide, template, output):
                 if actual!=expected: raise ValueError(f'{p}: {actual}, expected {expected}')
                 shutil.copyfile(p,root/folder/dll)
                 files.append({'source':f'{folder}/{dll}','target':'${'+folder+'}/'+dll})
-        profile.update(versionName=f'2.4.1-1-GPLAsync-VMA-Opt6-{mode}',versionCode=8,
-            description=f'Opt6 ARM integrated ({mode}); 32-bit DLLs remain x86.',files=files)
+        profile.update(versionName=f'2.4.1-1-GPLAsync-VMA-Opt7-Async3-{mode}',versionCode=11,
+            description=f'Opt7 Async3 ({mode}); 32-bit DLLs remain x86.',files=files)
         (root/'profile.json').write_text(json.dumps(profile,indent=2)+'\n')
         output.parent.mkdir(parents=True,exist_ok=True)
         names=['profile.json','system32','syswow64','LICENSE-DXVK.txt','LICENSE-VMA.txt']

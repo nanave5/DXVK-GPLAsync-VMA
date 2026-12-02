@@ -3,6 +3,7 @@
 #include <chrono>
 
 #include "dxvk_adapter.h"
+#include "dxvk_prewarm.h"
 
 struct VmaAllocator_T;
 struct VmaAllocation_T;
@@ -453,6 +454,10 @@ namespace dxvk {
     bool m_uploadMemoryPressure = false;
     uint64_t m_vmaAllocations = 0;
     uint64_t m_vmaFallbacks = 0;
+
+    DxvkPrewarmWorker m_vmaPrewarmWorker;
+    bool m_vmaPrewarmRequested = false;
+    void prewarmVmaUploadPool(uint32_t memoryType, VkDeviceSize alignment);
 
     void initVma();
 

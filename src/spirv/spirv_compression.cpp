@@ -8,7 +8,7 @@ namespace dxvk {
   }
 
 
-  SpirvCompressedBuffer::SpirvCompressedBuffer(SpirvCodeBuffer& code)
+  SpirvCompressedBuffer::SpirvCompressedBuffer(const SpirvCodeBuffer& code)
   : m_size(code.dwords()) {
     // The compression (detailed below) achieves roughly 55% of the
     // original size on average and is very consistent, so an initial

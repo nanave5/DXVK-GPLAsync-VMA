@@ -5,6 +5,7 @@
 
 #include "../dxbc/dxbc_module.h"
 #include "../dxvk/dxvk_device.h"
+#include "../dxvk/dxvk_prewarm.h"
 
 #include "../d3d10/d3d10_shader.h"
 
@@ -36,7 +37,8 @@ namespace dxvk {
       const DxvkShaderKey*  pShaderKey,
       const DxbcModuleInfo* pDxbcModuleInfo,
       const void*           pShaderBytecode,
-            size_t          BytecodeLength);
+            size_t          BytecodeLength,
+            Rc<DxvkShader>  prefetched = nullptr);
     ~D3D11CommonShader();
 
     Rc<DxvkShader> GetShader() const {
@@ -180,6 +182,10 @@ namespace dxvk {
     
     D3D11ShaderModuleSet();
     ~D3D11ShaderModuleSet();
+
+    // The input-layout API can see the complete VS before CreateVertexShader.
+    void PrefetchVertexShader(const DxbcOptions& options,
+      const void* bytecode, size_t length) noexcept;
     
     HRESULT GetShaderModule(
             D3D11Device*        pDevice,
@@ -197,6 +203,10 @@ namespace dxvk {
       DxvkShaderKey,
       D3D11CommonShader,
       DxvkHash, DxvkEq> m_modules;
+
+    // At most one completed speculative result and one in-flight job.
+    Rc<DxvkShader> m_prefetchedShader;
+    DxvkPrewarmWorker m_prefetchWorker;
     
   };
   

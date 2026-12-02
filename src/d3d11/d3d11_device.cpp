@@ -721,6 +721,9 @@ namespace dxvk {
         new D3D11InputLayout(this,
           attrCount, attrList.data(),
           bindCount, bindList.data()));
+      if (m_d3d11Options.shaderDumpPath.empty())
+        m_shaderModules.PrefetchVertexShader(m_dxbcOptions,
+          pShaderBytecodeWithInputSignature, BytecodeLength);
       return S_OK;
     } catch (const DxvkError& e) {
       Logger::err(e.message());
