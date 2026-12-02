@@ -49,9 +49,9 @@ EOF
 compile x86 i686-w64-mingw32 x86 i686
 if [[ $mode == all || $mode == x86 ]]; then
   compile x64 x86_64-w64-mingw32 x86_64 x86_64
-  python3 "$here/pack.py" X86-X64 "$out/build-x86" "$out/build-x64" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async4-X86-X64.wcp"
+  python3 "$here/pack.py" X86-X64 "$out/build-x86" "$out/build-x64" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async4-AllArch-X86-X64.wcp"
 fi
 if [[ $mode == all || $mode == arm64ec ]]; then
   compile ec arm64ec-w64-mingw32 aarch64 aarch64
-  python3 "$here/pack.py" ARM64EC "$out/build-x86" "$out/build-ec" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async4-ARM64EC.wcp"
+  python3 "$here/pack.py" ARM64EC "$out/build-x86" "$out/build-ec" "$src" "$out/DXVK-GPLAsync-2.4.1-1-VMA-Opt7-Async4-AllArch-ARM64EC.wcp"
 fi

@@ -320,13 +320,9 @@ namespace dxvk {
     }
     if (!pool)
       pool = createFreshVulkanDescriptorPool();
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     static const bool prewarmEnabled = env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") != "0";
     if (prewarmEnabled && needsSpare && m_contextType == DxvkContextType::Primary)
       m_prewarmWorker.request([this, layout] { prewarmVulkanDescriptorPool(layout); });
-#else
-    (void)layout;
-#endif
     return pool;
   }
 

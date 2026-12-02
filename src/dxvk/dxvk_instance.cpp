@@ -32,7 +32,9 @@ namespace dxvk {
     Logger::info("DXVK Opt6 CPU: x86");
 #endif
     Logger::info("DXVK Opt6 NEON: " DXVK_OPT6_NEON_STATUS);
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    Logger::info("DXVK Opt7 Async4 AllArch: x86, x64, ARM64 and ARM64EC supported");
+    Logger::info(str::format("DXVK Opt7 async cache registration: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_CACHE") == "0" ? "disabled" : "enabled"));
     Logger::info(str::format("DXVK Opt7 Async4 DXSO device prewarm: ",
       env::getEnvVar("DXVK_OPT7_ASYNC_DXSO") == "0" ? "disabled" : "enabled"));
     Logger::info(str::format("DXVK Opt7 Async4 speculative DXBC: ",
@@ -48,7 +50,6 @@ namespace dxvk {
       env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") == "0" ? "disabled" : "enabled"));
     Logger::info(str::format("DXVK Opt7 async SPIR-V storage compression: ",
       env::getEnvVar("DXVK_OPT7_ASYNC_COMPRESSION") == "0" ? "disabled" : "enabled"));
-#endif
 
     wsi::init();
 

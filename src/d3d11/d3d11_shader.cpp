@@ -93,7 +93,6 @@ namespace dxvk {
   }
 
 
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
   static DxvkShaderHistory<DxvkShaderKey>& dxbcHistory() {
     static DxvkShaderHistory<DxvkShaderKey> history;
     return history;
@@ -102,7 +101,6 @@ namespace dxvk {
     static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") != "0";
     return enabled;
   }
-#endif
 
   void D3D11ShaderModuleSet::TranslatePrefetch(const DxbcOptions& options,
     float maxTessFactor, const DxvkShaderKey& key, const void* bytecode, size_t length) {
@@ -131,7 +129,6 @@ namespace dxvk {
 
   void D3D11ShaderModuleSet::PrefetchShader(const DxbcOptions& options,
     float maxTessFactor, const void* bytecode, size_t length) noexcept {
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     try {
       if (!dxbcPrewarmEnabled() || !bytecode || length < 256 || length > (1u << 18)) return;
       std::vector<char> owned(length);
@@ -145,23 +142,15 @@ namespace dxvk {
         TranslatePrefetch(options, maxTessFactor, key, owned.data(), owned.size());
       });
     } catch (...) { }
-#else
-    (void)options; (void)maxTessFactor; (void)bytecode; (void)length;
-#endif
   }
 
   void D3D11ShaderModuleSet::Remember(const DxvkShaderKey& key,
     const void* bytecode, size_t length) noexcept {
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     try { if (dxbcPrewarmEnabled()) dxbcHistory().remember(key, bytecode, length); }
     catch (...) { }
-#else
-    (void)key; (void)bytecode; (void)length;
-#endif
   }
 
   void D3D11ShaderModuleSet::Prewarm(const DxbcOptions& options, float maxTessFactor) noexcept {
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     try {
       if (!dxbcPrewarmEnabled()) return;
       auto records = dxbcHistory().recent();
@@ -175,9 +164,6 @@ namespace dxvk {
         }
       });
     } catch (...) { }
-#else
-    (void)options; (void)maxTessFactor;
-#endif
   }
 
 

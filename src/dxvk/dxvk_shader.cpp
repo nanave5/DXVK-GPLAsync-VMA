@@ -88,11 +88,9 @@ namespace dxvk {
     // stops at OpFunction. Defer CFG cleanup and final assembly, not DXBC/DXSO
     // decoding, validation, resource reflection or constant extraction.
     bool deferBody = false;
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     static const bool asyncFinalize = env::getEnvVar("DXVK_OPT7_ASYNC_FINALIZE") != "0";
     deferBody = asyncFinalize && functionCode.size() >= 4096
       && code.size() + functionCode.size() <= (1u << 20);
-#endif
     if (!deferBody && functionCode.size()) {
       SpirvModule::appendFunctionCode(code, functionCode);
       functionCode = SpirvCodeBuffer();
@@ -199,17 +197,11 @@ namespace dxvk {
     m_needsLibraryCompile = canUsePipelineLibrary(true);
 
     // Preserve synchronous validation and reflection. Final function assembly
-    // and lossless storage compression may be deferred on ARM64EC.
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    // and lossless storage compression may be deferred on all architectures.
     static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_COMPRESSION") != "0";
     const bool compressDeferred = enabled && allowDeferredCompression;
     const bool defer = compressDeferred
       && code.size() >= 4096 && code.size() <= (1u << 20);
-#else
-    const bool defer = false;
-    const bool compressDeferred = false;
-    (void)allowDeferredCompression;
-#endif
     if (deferBody)
       m_code.initializeDeferred(std::move(code), std::move(functionCode), compressDeferred);
     else

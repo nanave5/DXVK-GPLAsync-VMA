@@ -187,14 +187,12 @@ namespace dxvk {
       return DxvkMemory();
     }
 
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     static const bool prewarmEnabled = env::getEnvVar("DXVK_OPT7_ASYNC_VMA") != "0";
     if (prewarmEnabled && !m_vmaPrewarmRequested && m_device->features().extMemoryBudget) {
       m_vmaPrewarmRequested = m_vmaPrewarmWorker.request([this, memoryType, alignment = req.alignment] {
         prewarmVmaUploadPool(memoryType, alignment);
       });
     }
-#endif
     return finishVmaAllocation(status, allocation, info);
   }
 

@@ -93,7 +93,6 @@ namespace dxvk {
 
   }
 
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
   static DxvkShaderHistory<DxvkShaderKey>& dxsoHistory() {
     static DxvkShaderHistory<DxvkShaderKey> history;
     return history;
@@ -103,11 +102,9 @@ namespace dxvk {
     static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXSO") != "0";
     return enabled;
   }
-#endif
 
   void D3D9ShaderModuleSet::Prewarm(const DxsoModuleInfo& info,
     const D3D9ConstantLayout& vs, const D3D9ConstantLayout& ps) noexcept {
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     try {
       if (!dxsoPrewarmEnabled()) return;
       auto records = dxsoHistory().recent();
@@ -134,9 +131,6 @@ namespace dxvk {
         }
       });
     } catch (...) { }
-#else
-    (void)info; (void)vs; (void)ps;
-#endif
   }
 
   void D3D9ShaderModuleSet::GetShaderModule(
@@ -193,13 +187,11 @@ namespace dxvk {
         pDevice, ShaderStage, lookupKey,
         pDxbcModuleInfo, pShaderBytecode, info, &module);
     }
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     // Only store bytecode which has passed the original translator.
     if (dxsoPrewarmEnabled()) {
       try { dxsoHistory().remember(lookupKey, pShaderBytecode, info.bytecodeByteLength); }
       catch (...) { }
     }
-#endif
     
     // Insert the new module into the lookup table. If another thread
     // has compiled the same shader in the meantime, we should return

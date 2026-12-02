@@ -347,7 +347,6 @@ namespace dxvk {
     if (!m_enable || m_stopThreads.load())
       return;
 
-#if defined(__arm64ec__) || defined(_M_ARM64EC)
     // Cached pipeline discovery is a prewarm hint, not required for rendering.
     static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_CACHE") != "0";
     if (enabled) {
@@ -363,7 +362,6 @@ namespace dxvk {
         return;
       }
     }
-#endif
     registerShaderInternal(shader);
   }
 
