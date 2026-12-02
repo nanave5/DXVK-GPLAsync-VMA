@@ -48,7 +48,7 @@ jobs:
           name: DXVK-Opt6-${{ matrix.mode }}-WCP
           path: ${{ runner.temp }}/dxvk-wcp/*.wcp
           if-no-files-found: error
-      - name: Build Opt7 experimental x86 to ARM64EC D3D9 bridge
+      - name: Build Opt7 experimental x86 to ARM64EC D3D9 rendering bridge
         if: matrix.mode == 'arm64ec'
         run: |
           set -euo pipefail
@@ -61,6 +61,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: matrix.mode == 'arm64ec'
         with:
-          name: DXVK-Opt7-Hybrid-Experimental-NOT-WCP
+          name: DXVK-Opt7-Hybrid-Stage2-Experimental-NOT-WCP
           path: ${{ runner.temp }}/opt7-hybrid/
           if-no-files-found: error

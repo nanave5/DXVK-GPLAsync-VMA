@@ -6,6 +6,11 @@
 #include <initializer_list>
 #include <new>
 #include "wire.h"
+#include "params.h"
+#include "devops.h"
+#include <vector>
+#include <unordered_map>
+#include <algorithm>
 #if !defined(__i386__) && !defined(_M_IX86)
 #error The frontend must be compiled as x86
 #endif
@@ -23,7 +28,7 @@ class Bridge {
     auto* b=static_cast<unsigned char*>(p); auto start=GetTickCount64();
     while(n) { DWORD avail=0,got=0; if(!PeekNamedPipe(from.h,nullptr,0,nullptr,&avail,nullptr)) return false;
       if(avail) { if(!ReadFile(from.h,b,avail<n?avail:n,&got,nullptr)||!got) return false; b+=got; n-=got; }
-      else { if(WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT||GetTickCount64()-start>=Timeout) return false; Sleep(1); }
+      else { MSG msg; PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE); if(WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT||GetTickCount64()-start>=Timeout) return false; Sleep(1); }
     } return true;
   }
 public:
@@ -49,17 +54,21 @@ public:
     if(FAILED(call(Hello,{},r))||!get(r,machine)||machine!=0xa641) { fail(); return false; }
     OutputDebugStringA("DXVK Opt7: ARM64EC D3D9 adapter bridge connected\n"); return true;
   }
-  HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r) {
-    std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>6||serial==UINT32_MAX) return E_FAIL;
-    Request q; q.op=op; q.serial=++serial; unsigned i=0; for(auto a:args) q.args[i++]=a;
-    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
+  HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r,const void* payload=nullptr,uint64_t bytes=0) {
+    static thread_local bool inRpc=false; if(inRpc)return D3DERR_INVALIDCALL;
+    struct Guard{bool& v;explicit Guard(bool& b):v(b){v=true;}~Guard(){v=false;}} guard(inRpc);
+    std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>8||serial==UINT32_MAX||!payloadSize(bytes)||(bytes&&!payload)) return E_FAIL;
+    Request q; q.op=op; q.serial=++serial; q.bytes=uint32_t(bytes); unsigned i=0; for(auto a:args) q.args[i++]=a;
+    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||(bytes&&(!WriteFile(to.h,payload,DWORD(bytes),&sent,nullptr)||sent!=bytes))||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
     return HRESULT(r.status);
   }
+  HRESULT data(Op op,std::initializer_list<uint32_t> args,const void* p,uint64_t n) { Response r;return call(op,args,r,p,n); }
   HRESULT status(Op op,std::initializer_list<uint32_t> args) { Response r; return call(op,args,r); }
   template<class T> HRESULT value(Op op,std::initializer_list<uint32_t> args,T* out) {
     if(!out) return D3DERR_INVALIDCALL; Response r; HRESULT hr=call(op,args,r); if(FAILED(hr)) return hr; return get(r,*out)?hr:E_FAIL;
   }
 };
+#include "device.h"
 class Front final: public IDirect3D9 {
   std::atomic<ULONG> refs{1}; Bridge bridge;
 public:
@@ -88,7 +97,15 @@ public:
   HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT a,D3DDEVTYPE t,D3DFORMAT s,D3DFORMAT d) override {return bridge.status(FormatConversion,{a,uint32_t(t),uint32_t(s),uint32_t(d)});}
   HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT a,D3DDEVTYPE t,D3DCAPS9* p) override {return bridge.value(Caps,{a,uint32_t(t)},p);}
   HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT) override {return nullptr;}
-  HRESULT STDMETHODCALLTYPE CreateDevice(UINT,D3DDEVTYPE,HWND,DWORD,D3DPRESENT_PARAMETERS*,IDirect3DDevice9** out) override {if(out)*out=nullptr;OutputDebugStringA("DXVK Opt7: CreateDevice not implemented; no fallback\n");return E_NOTIMPL;}
+  HRESULT STDMETHODCALLTYPE CreateDevice(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRESENT_PARAMETERS* params,IDirect3DDevice9** out) override {
+    if(!out)return D3DERR_INVALIDCALL;*out=nullptr;
+    if(!params||!params->Windowed||!focus||(flags&D3DCREATE_ADAPTERGROUP_DEVICE))return D3DERR_INVALIDCALL;
+    auto pp=packParams(*params);if(!pp.window)pp.window=uint32_t(uintptr_t(focus));
+    Response r;auto hr=bridge.call(DevCreate,{adapter,uint32_t(type),uint32_t(uintptr_t(focus)),flags},r,&pp,sizeof(pp));
+    if(FAILED(hr))return hr;if(!get(r,pp)){bridge.status(DevRelease,{});return E_FAIL;}
+    auto* d=new(std::nothrow) Device(bridge,this,{adapter,type,focus,flags});if(!d){bridge.status(DevRelease,{});return E_OUTOFMEMORY;}
+    *params=unpackParams(pp);*out=d;return hr;
+  }
 };
 extern "C" BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID) {if(reason==DLL_PROCESS_ATTACH) self=h;return TRUE;}
 extern "C" __declspec(dllexport) IDirect3D9* WINAPI Direct3DCreate9(UINT sdk) {if(sdk!=D3D_SDK_VERSION)return nullptr;auto* f=new(std::nothrow) Front;if(!f)return nullptr;if(!f->start()){f->Release();return nullptr;}return f;}

@@ -1,5 +1,6 @@
 #include "wire.h"
 #include "pe.h"
+#include "devops.h"
 #include <cassert>
 #include <vector>
 #include <cstdio>
@@ -7,7 +8,20 @@
 #include <iterator>
 using namespace hybrid;
 int main(int argc,char** argv){
-  Request q; q.op=Hello;q.serial=1;assert(valid(q));q.serial=0;assert(!valid(q));q.serial=1;q.op=Stop+1;assert(!valid(q));q.op=Count;
+  Request q; q.op=Hello;q.serial=1;assert(valid(q));q.serial=0;assert(!valid(q));q.serial=1;q.op=LastOp;assert(!valid(q));q.op=Count;
+  q.bytes=MaxPayload;assert(valid(q));q.bytes=MaxPayload+1;assert(!valid(q));q.bytes=0;
+  assert(vertexCount(4,2)==6&&vertexCount(5,2)==4&&vertexCount(99,1)==0);
+  assert(vertexCount(4,UINT32_MAX)==uint64_t(UINT32_MAX)*3);
+  auto l=textureLayout(21,4,4);assert(l.pitch==16&&l.rows==4);
+  l=textureLayout(0x31545844,5,7);assert(l.pitch==16&&l.rows==2);
+  l=textureLayout(0x35545844,1,1);assert(l.pitch==16&&l.rows==1);
+  assert(!textureLayout(21,UINT32_MAX,UINT32_MAX).pitch&&!textureLayout(999,4,4).pitch);
+  uint32_t vs[]={0xfffe0200,0x02000001,0,0,0x0000ffff};
+  assert(shaderTokenCount(vs,5,3)==5&&!shaderTokenCount(vs,4,3)&&!shaderTokenCount(vs,5,4));
+  uint32_t ps[]={0xffff0300,0x0001fffe,123,0x0000ffff};assert(shaderTokenCount(ps,4,4)==4);
+  assert(validDeviceMethod(DevCall,M_SetFVF)&&!validDeviceMethod(DevGet,M_SetFVF));
+  assert(validDeviceMethod(DevData,M_SetTransform)&&!validDeviceMethod(DevCall,M_SetTransform));
+  PresentParams pp{};pp.width=640;pp.height=480;pp.window=0x1234;assert(pp.width==640&&sizeof(pp)==56);
   Response r;r.serial=q.serial;assert(valid(q,r));uint32_t v=0;assert(!get(r,v));put(r,uint32_t(7));assert(get(r,v)&&v==7);r.serial++;assert(!valid(q,r));r.serial=q.serial;r.size=2049;assert(!valid(q,r));
   AdapterId a{};a.vendor=0x5143;a.versionHigh=0xffffffff;std::strcpy(a.description,"Adreno");put(r,a);AdapterId b{};assert(valid(q,r)&&get(r,b)&&!std::memcmp(&a,&b,sizeof(a)));
   std::vector<uint8_t> p(1024);auto w=[&](size_t o,auto val){std::memcpy(p.data()+o,&val,sizeof(val));};
