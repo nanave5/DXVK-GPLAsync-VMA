@@ -36,32 +36,36 @@ static bool testResources(IDirect3DDevice9* d){
   if(query)query->Release();if(block)block->Release();if(decl)decl->Release();if(readback)readback->Release();if(target)target->Release();if(back)back->Release();if(chain)chain->Release();
   if(result)std::puts("PASS: native surface pixel readback, declaration and state block");return result;
 }
-static int render(IDirect3D9* api){
+static int render(IDirect3D9* api,IDirect3D9Ex* apiEx=nullptr){
   WNDCLASSW wc{};wc.lpfnWndProc=wndproc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"Opt7Smoke";if(!RegisterClassW(&wc))return 10;
   HWND win=CreateWindowExW(0,wc.lpszClassName,L"Opt7 ARM64EC rendering test",WS_OVERLAPPEDWINDOW|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,640,480,nullptr,nullptr,wc.hInstance,nullptr);if(!win)return 11;pump();
   D3DPRESENT_PARAMETERS pp{};pp.Windowed=TRUE;pp.SwapEffect=D3DSWAPEFFECT_DISCARD;pp.hDeviceWindow=win;pp.BackBufferFormat=D3DFMT_UNKNOWN;pp.PresentationInterval=D3DPRESENT_INTERVAL_IMMEDIATE;
   IDirect3DDevice9* d=nullptr;IDirect3DVertexBuffer9* vb=nullptr;IDirect3DIndexBuffer9* ib=nullptr;IDirect3DTexture9* tex=nullptr;
-  int rc=0;void* data=nullptr;
+  int rc=0;void* data=nullptr; IDirect3DDevice9Ex* deviceEx=nullptr;auto pool=apiEx?D3DPOOL_DEFAULT:D3DPOOL_MANAGED;
   Vertex v[]={{80,80,.5f,1,0xffff0000},{500,100,.5f,1,0xff00ff00},{200,360,.5f,1,0xff0000ff}};const uint16_t indices[]={0,1,2};
   do {
-    if(!ok(api->CreateDevice(0,D3DDEVTYPE_HAL,win,D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,&d),"CreateDevice ARM64EC")||!d){rc=12;break;}
+    HRESULT created;if(apiEx){created=apiEx->CreateDeviceEx(0,D3DDEVTYPE_HAL,win,D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,nullptr,&deviceEx);d=deviceEx;}else created=api->CreateDevice(0,D3DDEVTYPE_HAL,win,D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,&d);
+    if(!ok(created,"CreateDevice ARM64EC")||!d){rc=12;break;}
+    if(deviceEx){UINT latency=0;D3DDISPLAYMODEEX mode{};mode.Size=sizeof(mode);if(!ok(deviceEx->SetMaximumFrameLatency(2),"SetMaximumFrameLatency")||!ok(deviceEx->GetMaximumFrameLatency(&latency),"GetMaximumFrameLatency")||latency!=2||!ok(deviceEx->GetDisplayModeEx(0,&mode,nullptr),"GetDisplayModeEx")){rc=24;break;}}
     if(!testResources(d)){rc=23;break;}
     if(!ok(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE),"SetRenderState")||!ok(d->SetRenderState(D3DRS_LIGHTING,FALSE),"Lighting")||!ok(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE),"SetFVF")){rc=13;break;}
-    if(!ok(d->CreateVertexBuffer(sizeof(v),D3DUSAGE_WRITEONLY,D3DFVF_XYZRHW|D3DFVF_DIFFUSE,D3DPOOL_MANAGED,&vb,nullptr),"CreateVertexBuffer")||!ok(vb->Lock(0,sizeof(v),&data,0),"VB Lock")){rc=14;break;}
+    if(!ok(d->CreateVertexBuffer(sizeof(v),D3DUSAGE_WRITEONLY,D3DFVF_XYZRHW|D3DFVF_DIFFUSE,pool,&vb,nullptr),"CreateVertexBuffer")||!ok(vb->Lock(0,sizeof(v),&data,0),"VB Lock")){rc=14;break;}
     std::memcpy(data,v,sizeof(v));if(!ok(vb->Unlock(),"VB Unlock")||!ok(d->SetStreamSource(0,vb,0,sizeof(Vertex)),"SetStreamSource")){rc=15;break;}
-    if(!ok(d->CreateIndexBuffer(sizeof(indices),D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,D3DPOOL_MANAGED,&ib,nullptr),"CreateIndexBuffer")||!ok(ib->Lock(0,sizeof(indices),&data,0),"IB Lock")){rc=16;break;}
+    if(!ok(d->CreateIndexBuffer(sizeof(indices),D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,pool,&ib,nullptr),"CreateIndexBuffer")||!ok(ib->Lock(0,sizeof(indices),&data,0),"IB Lock")){rc=16;break;}
     std::memcpy(data,indices,sizeof(indices));if(!ok(ib->Unlock(),"IB Unlock")||!ok(d->SetIndices(ib),"SetIndices")){rc=17;break;}
-    if(!ok(d->CreateTexture(4,4,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr),"CreateTexture")){rc=18;break;}
-    D3DLOCKED_RECT lr{};if(!ok(tex->LockRect(0,&lr,nullptr,0),"Texture LockRect")){rc=19;break;}
+    if(!ok(d->CreateTexture(4,4,1,apiEx?D3DUSAGE_DYNAMIC:0,D3DFMT_A8R8G8B8,pool,&tex,nullptr),"CreateTexture")){rc=18;break;}
+    D3DLOCKED_RECT lr{};if(!ok(tex->LockRect(0,&lr,nullptr,apiEx?D3DLOCK_DISCARD:0),"Texture LockRect")){rc=19;break;}
     for(unsigned y=0;y<4;y++)std::memset(static_cast<char*>(lr.pBits)+y*lr.Pitch,255,16);
     if(!ok(tex->UnlockRect(0),"Texture UnlockRect")||!ok(d->SetTexture(0,tex),"SetTexture")||!ok(d->SetTexture(0,nullptr),"Unbind texture")){rc=20;break;}
+    IDirect3DVertexBuffer9* vbAgain=nullptr;UINT offset=0,stride=0;auto gh=d->GetStreamSource(0,&vbAgain,&offset,&stride);bool identity=SUCCEEDED(gh)&&vbAgain==vb&&offset==0&&stride==sizeof(Vertex);if(vbAgain)vbAgain->Release();
+    IDirect3DIndexBuffer9* ibAgain=nullptr;gh=d->GetIndices(&ibAgain);identity=identity&&SUCCEEDED(gh)&&ibAgain==ib;if(ibAgain)ibAgain->Release();if(!identity){std::puts("FAIL: bound resource COM identity");rc=25;break;}
     // Draw both paths. The UP call clears stream 0, so rebind for indexed draws.
     for(unsigned i=0;i<30;i++){
       pump();if(!ok(d->Clear(0,nullptr,D3DCLEAR_TARGET,0xff202020,1,0),"Clear")||!ok(d->BeginScene(),"BeginScene")){rc=21;break;}
       HRESULT hr=i%2?d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,v,sizeof(Vertex)):d->SetStreamSource(0,vb,0,sizeof(Vertex));
       if(i%2==0&&SUCCEEDED(hr))hr=d->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,3,0,1);
       const bool drawn=ok(hr,"Draw"), ended=ok(d->EndScene(),"EndScene");
-      if(!drawn||!ended||!ok(d->Present(nullptr,nullptr,nullptr,nullptr),"Present")){rc=22;break;}Sleep(30);
+      if(!drawn||!ended||!ok(deviceEx?deviceEx->PresentEx(nullptr,nullptr,nullptr,nullptr,0):d->Present(nullptr,nullptr,nullptr,nullptr),"Present")){rc=22;break;}Sleep(30);
     }
   }while(false);
   if(tex)tex->Release();if(ib)ib->Release();if(vb)vb->Release();if(d)d->Release();DestroyWindow(win);UnregisterClassW(wc.lpszClassName,wc.hInstance);
@@ -72,6 +76,11 @@ int main(int argc,char** argv){
   std::wstring dll(path,n);auto i=dll.find_last_of(L"\\/");if(i==std::wstring::npos)return 1;dll.resize(i+1);dll+=L"d3d9.dll";
   HMODULE m=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);if(!m)return 2;
   using Create=IDirect3D9*(WINAPI*)(UINT);auto create=reinterpret_cast<Create>(GetProcAddress(m,"Direct3DCreate9"));if(!create)return 3;
+  if(argc==2&&std::string(argv[1])=="--ex"){
+    using CreateEx=HRESULT(WINAPI*)(UINT,IDirect3D9Ex**);auto createEx=reinterpret_cast<CreateEx>(GetProcAddress(m,"Direct3DCreate9Ex"));IDirect3D9Ex* ex=nullptr;
+    if(!createEx||!ok(createEx(D3D_SDK_VERSION,&ex),"Direct3DCreate9Ex")||!ex)return 26;
+    D3DDISPLAYMODEEX mode{};mode.Size=sizeof(mode);int rc=ok(ex->GetAdapterDisplayModeEx(0,&mode,nullptr),"GetAdapterDisplayModeEx")?render(ex,ex):27;ex->Release();FreeLibrary(m);return rc;
+  }
   IDirect3D9* d=create(D3D_SDK_VERSION);
   if(argc==2&&std::string(argv[1])=="--missing"){if(d){d->Release();return 4;}std::puts("PASS: missing backend rejected");return 0;}
   if(!d)return 5;auto count=d->GetAdapterCount();std::printf("ARM64EC backend: %u adapter(s)\n",count);

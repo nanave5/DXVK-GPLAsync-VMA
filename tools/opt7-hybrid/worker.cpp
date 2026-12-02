@@ -40,16 +40,16 @@ static bool verifyDll(const std::wstring& path) {
 // The child is embedded in the x86 application's window. This requires Wine
 // support for cross-process child windows and Vulkan WSI.
 struct NativeDevice {
-  IDirect3DDevice9* d=nullptr; HWND child=nullptr,parent=nullptr; LONG width=0,height=0;
-  struct Object { uint32_t kind; IUnknown* ptr; uint32_t length; D3DLOCKED_RECT lock{}; TextureLayout layout{}; bool locked=false; uint32_t lockFlags=0; D3DLOCKED_BOX box{}; uint32_t depth=0; void* bufferLock=nullptr; uint32_t lockedBytes=0; };
+  IDirect3DDevice9* d=nullptr; IDirect3DDevice9Ex* ex=nullptr; HWND child=nullptr,parent=nullptr; LONG width=0,height=0;
+  struct Object { uint32_t kind; IUnknown* ptr; uint32_t length; D3DLOCKED_RECT lock{}; TextureLayout layout{}; bool locked=false; uint32_t lockFlags=0; D3DLOCKED_BOX box{}; uint32_t depth=0; void* bufferLock=nullptr; uint32_t lockedBytes=0; uint32_t leases=1; };
   std::unordered_map<uint32_t,Object> objects; uint32_t next=1;
   ~NativeDevice(){release();}
   HRESULT unlockBuffer(Object& o){if(o.kind==1)return static_cast<IDirect3DVertexBuffer9*>(o.ptr)->Unlock();if(o.kind==2)return static_cast<IDirect3DIndexBuffer9*>(o.ptr)->Unlock();return D3DERR_INVALIDCALL;}
   void cleanupLock(Object& o){if(!o.locked)return;if(o.kind==6)static_cast<IDirect3DSurface9*>(o.ptr)->UnlockRect();else if(o.kind==13)static_cast<IDirect3DVolume9*>(o.ptr)->UnlockBox();else if(o.kind==1||o.kind==2)unlockBuffer(o);o.locked=false;}
-  void release(){for(auto& kv:objects){auto& o=kv.second;cleanupLock(o);o.ptr->Release();}objects.clear();if(d){d->Release();d=nullptr;}if(child){DestroyWindow(child);child=nullptr;}parent=nullptr;width=height=0;}
+  void release(){for(auto& kv:objects){auto& o=kv.second;cleanupLock(o);o.ptr->Release();}objects.clear();if(d){d->Release();d=nullptr;ex=nullptr;}if(child){DestroyWindow(child);child=nullptr;}parent=nullptr;width=height=0;}
   template<class T> T* obj(uint32_t kind,uint32_t id) {auto it=objects.find(id);return it==objects.end()||it->second.kind!=kind?nullptr:static_cast<T*>(it->second.ptr);}
   IDirect3DBaseTexture9* texture(uint32_t kind,uint32_t id){switch(kind){case 5:return obj<IDirect3DTexture9>(5,id);case 11:return obj<IDirect3DCubeTexture9>(11,id);case 12:return obj<IDirect3DVolumeTexture9>(12,id);default:return nullptr;}}
-  HRESULT add(uint32_t kind,IUnknown* p,uint32_t length,Response& r){if(!p)return E_FAIL;if(!next){p->Release();return E_OUTOFMEMORY;}auto id=next++;try{objects.emplace(id,Object{kind,p,length});}catch(...){p->Release();return E_OUTOFMEMORY;}put(r,id);return S_OK;}
+  HRESULT add(uint32_t kind,IUnknown* p,uint32_t length,Response& r){if(!p)return E_FAIL;for(auto& kv:objects){auto& o=kv.second;if(o.kind==kind&&o.ptr==p){p->Release();if(o.leases==UINT32_MAX)return E_OUTOFMEMORY;++o.leases;put(r,kv.first);return S_OK;}}if(!next){p->Release();return E_OUTOFMEMORY;}auto id=next++;try{objects.emplace(id,Object{kind,p,length});}catch(...){p->Release();return E_OUTOFMEMORY;}put(r,id);return S_OK;}
   bool resize(){RECT rect{};if(!IsWindow(parent)||!GetClientRect(parent,&rect)||rect.right<=0||rect.bottom<=0)return false;if(width==rect.right&&height==rect.bottom)return true;if(!SetWindowPos(child,HWND_TOP,0,0,rect.right,rect.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW))return false;width=rect.right;height=rect.bottom;return true;}
   HRESULT dispatch(IDirect3D9* api,const Request& q,const PayloadView& payload,Response& r,uint8_t* shared) {
     auto* a=q.args;
@@ -60,7 +60,7 @@ struct NativeDevice {
       child=CreateWindowExW(0,L"STATIC",L"DXVK Opt7 ARM64EC",WS_CHILD|WS_VISIBLE,0,0,1,1,parent,nullptr,GetModuleHandleW(nullptr),nullptr);
       if(!child||!resize()){release();return D3DERR_NOTAVAILABLE;}
       auto v=unpackParams(pp);v.hDeviceWindow=child;
-      HRESULT hr=api->CreateDevice(a[0],D3DDEVTYPE(a[1]),child,a[3]|D3DCREATE_NOWINDOWCHANGES,&v,&d);
+      HRESULT hr; if(a[4]){auto* apiEx=static_cast<IDirect3D9Ex*>(api);hr=apiEx->CreateDeviceEx(a[0],D3DDEVTYPE(a[1]),child,a[3]|D3DCREATE_NOWINDOWCHANGES,&v,nullptr,&ex);d=ex;}else hr=api->CreateDevice(a[0],D3DDEVTYPE(a[1]),child,a[3]|D3DCREATE_NOWINDOWCHANGES,&v,&d);
       if(FAILED(hr)){release();return hr;}auto result=packParams(v);result.window=pp.window;put(r,result);return hr;
     }
     if(q.op==DevRelease){if(!d)return D3DERR_INVALIDCALL;release();return S_OK;}
@@ -77,7 +77,7 @@ struct NativeDevice {
       else return D3DERR_INVALIDCALL;
       if(FAILED(hr))return hr;return add(a[0],ptr,a[1],r);
     }
-    case ResRelease:{auto it=objects.find(a[1]);if(it==objects.end()||it->second.kind!=a[0])return D3DERR_INVALIDCALL;cleanupLock(it->second);it->second.ptr->Release();objects.erase(it);return S_OK;}
+    case ResRelease:{auto it=objects.find(a[1]);if(it==objects.end()||it->second.kind!=a[0])return D3DERR_INVALIDCALL;if(--it->second.leases)return S_OK;cleanupLock(it->second);it->second.ptr->Release();objects.erase(it);return S_OK;}
     case ResUpload:{
       auto it=objects.find(a[1]);if(it==objects.end()||it->second.kind!=a[0]||a[2]>it->second.length||payload.empty()||payload.size()>it->second.length-a[2]||(a[3]&(D3DLOCK_READONLY|D3DLOCK_DONOTWAIT)))return D3DERR_INVALIDCALL;
       auto upload=[&](auto* buffer){void* dst=nullptr;auto hr=buffer->Lock(a[2],UINT(payload.size()),&dst,a[3]);if(FAILED(hr))return hr;if(!dst){buffer->Unlock();return E_FAIL;}std::memcpy(dst,payload.data(),payload.size());return buffer->Unlock();};
@@ -108,6 +108,7 @@ struct NativeDevice {
     }
     case ShaderBind:{if(a[0]==3){auto* v=obj<IDirect3DVertexShader9>(3,a[1]);if(a[1]&&!v)return D3DERR_INVALIDCALL;return d->SetVertexShader(v);}if(a[0]==4){auto* v=obj<IDirect3DPixelShader9>(4,a[1]);if(a[1]&&!v)return D3DERR_INVALIDCALL;return d->SetPixelShader(v);}return D3DERR_INVALIDCALL;}
     #include "stage3_dispatch.inc"
+    #include "stage4_dispatch.inc"
     case DevCall:case DevGet:case DevData:
       if(q.op!=DevData&&!payload.empty())return D3DERR_INVALIDCALL;
       if(q.op==DevGet&&a[0]==0xffffffffu){put(r,uint32_t(d->GetAvailableTextureMem()));return S_OK;}
@@ -120,28 +121,32 @@ struct NativeDevice {
     }
   }
 };
-static bool waitRequest(HANDLE in){for(;;){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}DWORD avail=0;if(!PeekNamedPipe(in,nullptr,0,nullptr,&avail,nullptr))return false;if(avail)return true;MsgWaitForMultipleObjects(0,nullptr,FALSE,5,QS_ALLINPUT);}}
+static bool waitRequest(HANDLE event,HANDLE parent){HANDLE waits[]={event,parent};for(;;){DWORD result=MsgWaitForMultipleObjects(2,waits,FALSE,INFINITE,QS_ALLINPUT);if(result==WAIT_OBJECT_0)return true;if(result!=WAIT_OBJECT_0+2)return false;MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){if(msg.message==WM_QUIT)return false;TranslateMessage(&msg);DispatchMessageW(&msg);}}}
+static HANDLE parseHandle(const char* str){char* end=nullptr;errno=0;auto v=std::strtoull(str,&end,10);return errno||!end||*end||!v||v>UINTPTR_MAX?nullptr:reinterpret_cast<HANDLE>(uintptr_t(v));}
 int main(int argc,char** argv) {
-  if(argc!=2)return 8;char* end=nullptr;errno=0;auto handle=std::strtoull(argv[1],&end,10);if(errno||!end||*end||!handle||handle>UINTPTR_MAX)return 8;
-  HANDLE mapping=reinterpret_cast<HANDLE>(uintptr_t(handle));
+  if(argc!=6)return 8;HANDLE mapping=parseHandle(argv[1]),requestEvent=parseHandle(argv[2]),responseEvent=parseHandle(argv[3]),parentWatch=parseHandle(argv[5]);
+  if(!mapping||!requestEvent||!responseEvent||!parentWatch||(std::strcmp(argv[4],"0")&&std::strcmp(argv[4],"1")))return 8;
+  bool extended=argv[4][0]=='1';
   struct Mapping {HANDLE h;uint8_t* p;~Mapping(){if(p)UnmapViewOfFile(p);CloseHandle(h);}} map{mapping,static_cast<uint8_t*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,MaxPayload))};
   if(!map.p)return 8;
   auto path=sibling(); if(path.empty()||!verifyDll(path)) return 2;
   HMODULE dll=LoadLibraryExW(path.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
   if(!dll) return 3;
   using Create=IDirect3D9*(WINAPI*)(UINT);
-  auto create=reinterpret_cast<Create>(GetProcAddress(dll,"Direct3DCreate9")); if(!create) return 4;
-  IDirect3D9* d3d=create(D3D_SDK_VERSION); if(!d3d) return 5;
+  IDirect3D9* d3d=nullptr;IDirect3D9Ex* apiEx=nullptr;
+  if(extended){using CreateEx=HRESULT(WINAPI*)(UINT,IDirect3D9Ex**);auto create=reinterpret_cast<CreateEx>(GetProcAddress(dll,"Direct3DCreate9Ex"));if(!create||FAILED(create(D3D_SDK_VERSION,&apiEx))||!apiEx)return 4;d3d=apiEx;}
+  else{auto create=reinterpret_cast<Create>(GetProcAddress(dll,"Direct3DCreate9"));if(!create)return 4;d3d=create(D3D_SDK_VERSION);}
+  if(!d3d)return 5;
   HANDLE in=GetStdHandle(STD_INPUT_HANDLE), out=GetStdHandle(STD_OUTPUT_HANDLE);
   bool hello=false; uint32_t previous=0; int rc=0; NativeDevice device;
   for(;;) {
-    Request q; if(!waitRequest(in)||!readAll(in,&q,sizeof(q))) break;
+    Request q; if(!waitRequest(requestEvent,parentWatch)||!readAll(in,&q,sizeof(q))) break;
     if(!valid(q)||q.serial!=previous+1||(!hello&&q.op!=Hello)||(hello&&q.op==Hello)) {rc=6; break;} previous=q.serial;
     if(q.bytes&&q.op<=Stop){rc=6;break;}
     PayloadView payload{map.p,q.bytes};
     Response r; r.serial=q.serial; HRESULT hr=S_OK; auto* a=q.args;
     switch(q.op) {
-      case Hello: hello=true; put(r,uint32_t(0xa641)); break;
+      case Hello: if(a[0]!=uint32_t(extended)){hr=E_FAIL;break;}hello=true; put(r,uint32_t(0xa641)); break;
       case Count: put(r,uint32_t(d3d->GetAdapterCount())); break;
       case Identifier: { D3DADAPTER_IDENTIFIER9 v{}; hr=d3d->GetAdapterIdentifier(a[0],a[1],&v); if(SUCCEEDED(hr)) { AdapterId w{}; std::memcpy(w.driver,v.Driver,sizeof(w.driver)); std::memcpy(w.description,v.Description,sizeof(w.description)); std::memcpy(w.deviceName,v.DeviceName,sizeof(w.deviceName)); w.versionLow=v.DriverVersion.LowPart; w.versionHigh=uint32_t(v.DriverVersion.HighPart); w.vendor=v.VendorId; w.device=v.DeviceId; w.subSys=v.SubSysId; w.revision=v.Revision; std::memcpy(w.guid,&v.DeviceIdentifier,16); w.whql=v.WHQLLevel; put(r,w); } break; }
       case ModeCount: put(r,uint32_t(d3d->GetAdapterModeCount(a[0],D3DFORMAT(a[1])))); break;
@@ -153,11 +158,18 @@ int main(int argc,char** argv) {
       case DepthMatch: hr=d3d->CheckDepthStencilMatch(a[0],D3DDEVTYPE(a[1]),D3DFORMAT(a[2]),D3DFORMAT(a[3]),D3DFORMAT(a[4])); break;
       case FormatConversion: hr=d3d->CheckDeviceFormatConversion(a[0],D3DDEVTYPE(a[1]),D3DFORMAT(a[2]),D3DFORMAT(a[3])); break;
       case Caps: { D3DCAPS9 v{}; hr=d3d->GetDeviceCaps(a[0],D3DDEVTYPE(a[1]),&v); if(SUCCEEDED(hr)) put(r,v); break; }
+      case ApiEx: {if(!apiEx||q.bytes){hr=D3DERR_INVALIDCALL;break;}
+        D3DDISPLAYMODEFILTER filter{sizeof(D3DDISPLAYMODEFILTER),D3DFORMAT(a[2]),D3DSCANLINEORDERING(a[3])};D3DDISPLAYMODEEX mode{};mode.Size=sizeof(mode);
+        switch(a[0]){case ExModeCount:put(r,uint32_t(apiEx->GetAdapterModeCountEx(a[1],&filter)));break;
+        case ExEnumMode:hr=apiEx->EnumAdapterModesEx(a[1],&filter,a[4],&mode);if(SUCCEEDED(hr))put(r,mode);break;
+        case ExDisplayMode:{D3DDISPLAYROTATION rotation{};hr=apiEx->GetAdapterDisplayModeEx(a[1],&mode,&rotation);if(SUCCEEDED(hr)){DisplayModeResult v{};static_assert(sizeof(v.mode)==sizeof(mode));std::memcpy(v.mode,&mode,sizeof(mode));v.rotation=uint32_t(rotation);put(r,v);}break;}
+        case ExLuid:{LUID v{};hr=apiEx->GetAdapterLUID(a[1],&v);if(SUCCEEDED(hr))put(r,v);break;}
+        default:hr=D3DERR_INVALIDCALL;}break;}
       case Stop: break;
-      default: try{hr=device.dispatch(d3d,q,payload,r,map.p);}catch(const std::bad_alloc&){hr=E_OUTOFMEMORY;} break;
+      default: if(q.op==DevCreate&&a[4]!=uint32_t(extended)){hr=D3DERR_INVALIDCALL;break;}try{hr=device.dispatch(d3d,q,payload,r,map.p);}catch(const std::bad_alloc&){hr=E_OUTOFMEMORY;} break;
     }
-    r.status=uint32_t(hr); if(!writeAll(out,&r,sizeof(r))) {rc=7; break;}
+    r.status=uint32_t(hr); if(!writeAll(out,&r,sizeof(r))||!SetEvent(responseEvent)) {rc=7; break;}
     if(q.op==Stop) break;
   }
-  device.release();d3d->Release(); FreeLibrary(dll); return rc;
+  device.release();d3d->Release(); FreeLibrary(dll);CloseHandle(requestEvent);CloseHandle(responseEvent);CloseHandle(parentWatch);return rc;
 }

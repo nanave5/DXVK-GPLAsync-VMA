@@ -37,8 +37,8 @@
     case SurfaceLock:{
       auto it=objects.find(a[0]);if(!payload.empty()||it==objects.end()||it->second.kind!=6||it->second.locked)return D3DERR_INVALIDCALL;
       auto& o=it->second;auto* s=static_cast<IDirect3DSurface9*>(o.ptr);D3DSURFACE_DESC desc{};auto hr=s->GetDesc(&desc);if(FAILED(hr))return hr;
-      auto l=textureLayout(uint32_t(desc.Format),desc.Width,desc.Height);if(!l.pitch||uint64_t(l.pitch)*l.rows!=a[2])return D3DERR_INVALIDCALL;
-      hr=s->LockRect(&o.lock,nullptr,a[1]);if(FAILED(hr))return hr;
+      if(a[3]>1)return D3DERR_INVALIDCALL;RECT rect{LONG(a[4]),LONG(a[5]),LONG(a[6]),LONG(a[7])};auto l=a[3]?regionLayout(uint32_t(desc.Format),desc.Width,desc.Height,rect.left,rect.top,rect.right,rect.bottom):textureLayout(uint32_t(desc.Format),desc.Width,desc.Height);if(!l.pitch||uint64_t(l.pitch)*l.rows!=a[2])return D3DERR_INVALIDCALL;
+      hr=s->LockRect(&o.lock,a[3]?&rect:nullptr,a[1]);if(FAILED(hr))return hr;
       if(!o.lock.pBits||o.lock.Pitch<0||uint32_t(o.lock.Pitch)<l.pitch){s->UnlockRect();return E_FAIL;}
       o.locked=true;o.layout=l;o.lockFlags=a[1];
       if(a[1]&D3DLOCK_DISCARD)std::memset(shared,0,a[2]);else for(uint32_t y=0;y<l.rows;y++)std::memcpy(shared+size_t(y)*l.pitch,static_cast<const uint8_t*>(o.lock.pBits)+size_t(y)*o.lock.Pitch,l.pitch);

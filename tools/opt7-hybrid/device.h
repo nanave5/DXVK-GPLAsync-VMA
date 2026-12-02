@@ -13,13 +13,15 @@ template<class T> HRESULT queryProxy(const GUID& iid,REFIID requested,void** out
 }
 static constexpr GUID iid_texture(){return {0x85c31227,0x3de5,0x4f00,{0x9b,0x3a,0xf1,0x1a,0xc3,0x8c,0x18,0xb5}};}
 static constexpr GUID iid_base_texture(){return {0x580ca87e,0x1d3c,0x4d54,{0x99,0x1d,0xb7,0xd3,0xe3,0xc2,0x98,0xce}};}
-class Device final : public IDirect3DDevice9 {
-  std::atomic<ULONG> refs{1}; Bridge& b; IDirect3D9* parent; D3DDEVICE_CREATION_PARAMETERS creation;
-  std::mutex objectMutex; std::unordered_map<void*,std::pair<uint32_t,uint32_t>> objects;
+class Device final : public IDirect3DDevice9Ex {
+  std::atomic<ULONG> refs{1}; Bridge& b; IDirect3D9* parent; D3DDEVICE_CREATION_PARAMETERS creation; bool extended;
+  std::mutex objectMutex; std::recursive_mutex factoryMutex; std::unordered_map<void*,std::pair<uint32_t,uint32_t>> objects;
   template<class T> HRESULT qi(const GUID& iid,REFIID q,void** out,T* s){return queryProxy(iid,q,out,s);}
   template<class T,unsigned Kind> HRESULT makeBuffer(UINT length,DWORD usage,DWORD format,D3DPOOL pool,T** out);
   template<class T,unsigned Kind> HRESULT makeShader(const DWORD* code,T** out);
   template<class T> HRESULT remoteObject(uint32_t kind,Op op,std::initializer_list<uint32_t> args,T** out,const void* data=nullptr,uint64_t size=0);
+  HRESULT bound(uint32_t kind,uint32_t slot,void** out,UINT* offset=nullptr,UINT* stride=nullptr);
+  HRESULT makeBoundProxy(const BoundResult&,void** out);
   HRESULT surfaceAction(uint32_t action,IDirect3DSurface9* src,IDirect3DSurface9* dst,const RECT* sr=nullptr,const RECT* dr=nullptr,uint32_t extra=0);
   HRESULT indexedUP(D3DPRIMITIVETYPE type,UINT min,UINT n,UINT count,const void* indices,D3DFORMAT format,const void* vertices,UINT stride);
   HRESULT makeDeclaration(const D3DVERTEXELEMENT9*,IDirect3DVertexDeclaration9**);
@@ -33,17 +35,21 @@ class Device final : public IDirect3DDevice9 {
   HRESULT bindBuffer(uint32_t kind,void* p,uint32_t stream,uint32_t offset,uint32_t stride){uint32_t id=0;if(!lookup(p,kind,id))return D3DERR_INVALIDCALL;return b.status(ResBind,{kind,id,stream,offset,stride});}
   HRESULT bindShader(uint32_t kind,void* p){uint32_t id=0;if(!lookup(p,kind,id))return D3DERR_INVALIDCALL;return b.status(ShaderBind,{kind,id});}
 public:
-  Device(Bridge& bridge,IDirect3D9* p,D3DDEVICE_CREATION_PARAMETERS c):b(bridge),parent(p),creation(c){parent->AddRef();}
+  Device(Bridge& bridge,IDirect3D9* p,D3DDEVICE_CREATION_PARAMETERS c,bool ex):b(bridge),parent(p),creation(c),extended(ex){parent->AddRef();}
   ~Device(){b.status(DevRelease,{});parent->Release();}
   Bridge& bridge(){return b;}
   HRESULT swapBackBuffer(uint32_t id,uint32_t index,D3DBACKBUFFER_TYPE type,IDirect3DSurface9** out){return remoteObject(6,SurfaceGet,{4,id,index,uint32_t(type)},out);}
   HRESULT cubeSurface(uint32_t id,uint32_t face,uint32_t level,IDirect3DSurface9** out){return remoteObject(6,SurfaceGet,{5,id,face,level},out);}
   HRESULT volumeLevel(uint32_t id,uint32_t level,IDirect3DVolume9** out){return remoteObject(13,VolumeGet,{id,level},out);}
   HRESULT surfaceLevel(uint32_t id,uint32_t level,IDirect3DSurface9** out){return remoteObject(6,SurfaceGet,{3,id,level},out);}
+  // Serialize last Release with getter lookup; no resurrection of a dead proxy.
+  ULONG dropProxy(void* p,std::atomic<ULONG>& refs){std::lock_guard<std::mutex> lock(objectMutex);auto n=--refs;if(!n)objects.erase(p);return n;}
+  IUnknown* existing(uint32_t kind,uint32_t id){std::lock_guard<std::mutex> lock(objectMutex);for(auto& kv:objects)if(kv.second.first==kind&&kv.second.second==id){auto* obj=static_cast<IUnknown*>(kv.first);obj->AddRef();return obj;}return nullptr;}
   void addObject(void* p,uint32_t kind,uint32_t id){std::lock_guard<std::mutex> lock(objectMutex);objects.emplace(p,std::make_pair(kind,id));}
   void removeObject(void* p,uint32_t kind,uint32_t id){ {std::lock_guard<std::mutex> lock(objectMutex);objects.erase(p);} b.status(ResRelease,{kind,id}); }
   bool lookup(void* p,uint32_t kind,uint32_t& id){if(!p){id=0;return true;}std::lock_guard<std::mutex> lock(objectMutex);auto i=objects.find(p);if(i==objects.end()||i->second.first!=kind)return false;id=i->second.second;return true;}
 #include "device_methods.inc"
+#include "device_ex.inc"
 };
 // Buffer proxies retain the device. Native locks are held until the matching Unlock.
 // The staging pointer is local x86 memory, never passed into the ARM process.
@@ -55,7 +61,7 @@ public:
   ~Buffer(){d->removeObject(static_cast<T*>(this),Kind,id);d->Release();}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID q,void** out) override {auto base=iid_resource();return queryProxy(Kind==1?iid_vb():iid_ib(),q,out,static_cast<T*>(this),&base);}
   ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
-  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
+  ULONG STDMETHODCALLTYPE Release() override{auto n=d->dropProxy(static_cast<T*>(this),refs);if(!n)delete this;return n;}
   HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9** out) override{if(!out)return D3DERR_INVALIDCALL;*out=d;d->AddRef();return S_OK;}
   HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,const void*,DWORD,DWORD) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,void*,DWORD*) override{return E_NOTIMPL;}
@@ -76,7 +82,8 @@ public:
   HRESULT STDMETHODCALLTYPE GetDesc(Desc* out) override{if(!out)return D3DERR_INVALIDCALL;*out={};out->Format=Kind==1?D3DFMT_VERTEXDATA:D3DFORMAT(format);out->Type=GetType();out->Usage=usage;out->Pool=pool;out->Size=length;if constexpr(Kind==1)out->FVF=format;return S_OK;}
 };
 template<class T,unsigned Kind> HRESULT Device::makeBuffer(UINT length,DWORD usage,DWORD format,D3DPOOL pool,T** out){
-  if(!length)return D3DERR_INVALIDCALL;uint32_t id=0;auto hr=b.value(ResCreate,{Kind,length,usage,format,uint32_t(pool)},&id);if(FAILED(hr))return hr;
+  std::lock_guard<std::recursive_mutex> lock(factoryMutex);if(!length)return D3DERR_INVALIDCALL;uint32_t id=0;auto hr=b.value(ResCreate,{Kind,length,usage,format,uint32_t(pool)},&id);if(FAILED(hr))return hr;
+  if(auto* prior=existing(Kind,id)){*out=static_cast<T*>(prior);b.status(ResRelease,{Kind,id});return hr;}
   try{*out=new Buffer<T,Kind>(this,id,length,usage,format,pool);}catch(...){b.status(ResRelease,{Kind,id});return E_OUTOFMEMORY;}return hr;
 }
 // Only shader model 2/3 bytecode: each instruction includes its length.
@@ -88,13 +95,15 @@ public:
   ~Shader(){d->removeObject(static_cast<T*>(this),Kind,id);d->Release();}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID q,void** out) override{return queryProxy(Kind==3?iid_vs():iid_ps(),q,out,static_cast<T*>(this));}
   ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
-  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
+  ULONG STDMETHODCALLTYPE Release() override{auto n=d->dropProxy(static_cast<T*>(this),refs);if(!n)delete this;return n;}
   HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9** out) override{if(!out)return D3DERR_INVALIDCALL;*out=d;d->AddRef();return S_OK;}
   HRESULT STDMETHODCALLTYPE GetFunction(void* out,UINT* bytes) override{if(!bytes)return D3DERR_INVALIDCALL;auto size=UINT(code.size()*4);if(!out){*bytes=size;return S_OK;}if(*bytes<size){*bytes=size;return D3DERR_MOREDATA;}std::memcpy(out,code.data(),size);*bytes=size;return S_OK;}
 };
 template<class T,unsigned Kind> HRESULT Device::makeShader(const DWORD* code,T** out){
+  std::lock_guard<std::recursive_mutex> lock(factoryMutex);
   if(!out)return D3DERR_INVALIDCALL;*out=nullptr;auto n=shaderTokenCount(code,65536,Kind);if(!n)return D3DERR_INVALIDCALL;
   Response r;auto hr=b.call(ShaderCreate,{Kind},r,code,n*4);if(FAILED(hr))return hr;uint32_t id=0;if(!get(r,id))return E_FAIL;
+  if(auto* prior=existing(Kind,id)){*out=static_cast<T*>(prior);b.status(ResRelease,{Kind,id});return hr;}
   try{*out=new Shader<T,Kind>(this,id,code,n);}catch(...){b.status(ResRelease,{Kind,id});return E_OUTOFMEMORY;}return hr;
 }
 
@@ -105,7 +114,7 @@ public:
   ~Texture(){if(active)active->Release();d->removeObject(static_cast<IDirect3DBaseTexture9*>(this),5,id);d->Release();}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID q,void** out) override {auto base=iid_base_texture();if(IsEqualGUID(q,iid_resource()))base=iid_resource();return queryProxy(iid_texture(),q,out,static_cast<IDirect3DTexture9*>(this),&base);}
   ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
-  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
+  ULONG STDMETHODCALLTYPE Release() override{auto n=d->dropProxy(static_cast<IDirect3DBaseTexture9*>(this),refs);if(!n)delete this;return n;}
   HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9** out) override{if(!out)return D3DERR_INVALIDCALL;*out=d;d->AddRef();return S_OK;}
   HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,const void*,DWORD,DWORD) override{return E_NOTIMPL;}
   HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,void*,DWORD*) override{return E_NOTIMPL;}
@@ -131,8 +140,10 @@ public:
   HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT* r) override{if(r)return E_NOTIMPL;return d->bridge().status(TexInfo,{id,10});}
 };
 inline HRESULT Device::makeTexture(UINT w,UINT h,UINT levels,DWORD usage,D3DFORMAT format,D3DPOOL pool,IDirect3DTexture9** out){
-  if(!out)return D3DERR_INVALIDCALL;*out=nullptr;uint32_t id=0;auto hr=b.value(TexCreate,{w,h,levels,usage,uint32_t(format),uint32_t(pool)},&id);if(FAILED(hr))return hr;
+  std::lock_guard<std::recursive_mutex> lock(factoryMutex);if(!out)return D3DERR_INVALIDCALL;*out=nullptr;uint32_t id=0;auto hr=b.value(TexCreate,{w,h,levels,usage,uint32_t(format),uint32_t(pool)},&id);if(FAILED(hr))return hr;
+  if(auto* prior=existing(5,id)){*out=static_cast<IDirect3DTexture9*>(prior);b.status(ResRelease,{5,id});return hr;}
   try{*out=new Texture(this,id);}catch(...){b.status(ResRelease,{5,id});return E_OUTOFMEMORY;}return hr;
 }
 
 #include "stage3_objects.h"
+#include "stage4_objects.h"

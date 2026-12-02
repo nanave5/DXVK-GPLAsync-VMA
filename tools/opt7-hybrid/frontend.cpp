@@ -20,41 +20,45 @@ static constexpr DWORD Timeout=30000;
 static_assert(sizeof(D3DDISPLAYMODE)==16 && sizeof(D3DCAPS9)==304);
 struct Handle { HANDLE h=nullptr; ~Handle(){ if(h&&h!=INVALID_HANDLE_VALUE) CloseHandle(h); } Handle()=default; Handle(const Handle&)=delete; Handle& operator=(const Handle&)=delete; };
 class Bridge {
-  Handle to, from, process, mapping;
+  Handle to, from, process, mapping, requestReady, responseReady;
   struct View { uint8_t* p=nullptr; ~View(){if(p)UnmapViewOfFile(p);} } shared;
   uint32_t serial=0; bool alive=false;
   std::mutex mutex;
   void fail() { alive=false; OutputDebugStringA("DXVK Opt7: ARM64EC backend unavailable; no fallback\n"); if(process.h && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT) TerminateProcess(process.h,1); }
   bool receive(void* p,DWORD n) {
-    auto* b=static_cast<unsigned char*>(p); auto start=GetTickCount64();
-    while(n) { DWORD avail=0,got=0; if(!PeekNamedPipe(from.h,nullptr,0,nullptr,&avail,nullptr)) return false;
-      if(avail) { if(!ReadFile(from.h,b,avail<n?avail:n,&got,nullptr)||!got) return false; b+=got; n-=got; }
-      else { MSG msg; PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE); if(WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT||GetTickCount64()-start>=Timeout) return false; Sleep(1); }
-    } return true;
+    HANDLE waits[]={responseReady.h,process.h}; auto start=GetTickCount64();
+    for(;;){auto elapsed=GetTickCount64()-start;if(elapsed>=Timeout)return false;
+      DWORD result=MsgWaitForMultipleObjects(2,waits,FALSE,DWORD(Timeout-elapsed),QS_SENDMESSAGE);
+      if(result==WAIT_OBJECT_0){auto* dst=static_cast<uint8_t*>(p);while(n){DWORD got=0;if(!ReadFile(from.h,dst,n,&got,nullptr)||!got)return false;dst+=got;n-=got;}return true;}
+      if(result!=WAIT_OBJECT_0+2)return false;
+      MSG msg;PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE|PM_QS_SENDMESSAGE);
+    }
   }
 public:
   ~Bridge() { if(alive) { Response r; call(Stop,{},r); } if(process.h && WaitForSingleObject(process.h,1000)==WAIT_TIMEOUT) TerminateProcess(process.h,1); }
-  bool start() {
+  bool start(bool extended=false) {
     wchar_t path[32768]; DWORD n=GetModuleFileNameW(self,path,32768); if(!n||n>=32768) return false;
     std::wstring exe(path,n); auto pos=exe.find_last_of(L"\\/"); if(pos==std::wstring::npos) return false; exe.resize(pos+1); exe+=L"dxvk-opt7-worker.exe";
-    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE}; Handle childIn,childOut,childErr;
+    SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE}; Handle childIn,childOut,childErr,parentWatch;
+    if(!DuplicateHandle(GetCurrentProcess(),GetCurrentProcess(),GetCurrentProcess(),&parentWatch.h,SYNCHRONIZE,TRUE,0))return false;
     mapping.h=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,MaxPayload,nullptr);
-    if(!mapping.h)return false;shared.p=static_cast<uint8_t*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,MaxPayload));if(!shared.p)return false;
+    requestReady.h=CreateEventW(&sa,FALSE,FALSE,nullptr);responseReady.h=CreateEventW(&sa,FALSE,FALSE,nullptr);
+    if(!requestReady.h||!responseReady.h||!mapping.h)return false;shared.p=static_cast<uint8_t*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,MaxPayload));if(!shared.p)return false;
     if(!CreatePipe(&childIn.h,&to.h,&sa,4096)||!CreatePipe(&from.h,&childOut.h,&sa,4096)) return false;
     if(!SetHandleInformation(to.h,HANDLE_FLAG_INHERIT,0)||!SetHandleInformation(from.h,HANDLE_FLAG_INHERIT,0)) return false;
     childErr.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr); if(childErr.h==INVALID_HANDLE_VALUE) return false;
     SIZE_T bytes=0; InitializeProcThreadAttributeList(nullptr,1,0,&bytes); if(!bytes) return false;
     auto* list=static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(),0,bytes)); if(!list) return false;
     if(!InitializeProcThreadAttributeList(list,1,0,&bytes)){HeapFree(GetProcessHeap(),0,list);return false;}
-    HANDLE inherit[]={childIn.h,childOut.h,childErr.h,mapping.h};
+    HANDLE inherit[]={childIn.h,childOut.h,childErr.h,mapping.h,requestReady.h,responseReady.h,parentWatch.h};
     STARTUPINFOEXW si{}; si.StartupInfo.cb=sizeof(si); si.StartupInfo.dwFlags=STARTF_USESTDHANDLES; si.StartupInfo.hStdInput=childIn.h; si.StartupInfo.hStdOutput=childOut.h; si.StartupInfo.hStdError=childErr.h; si.lpAttributeList=list;
-    PROCESS_INFORMATION pi{}; std::wstring cmd=L"\""+exe+L"\" "+std::to_wstring(uintptr_t(mapping.h));
+    PROCESS_INFORMATION pi{}; std::wstring cmd=L"\""+exe+L"\" "+std::to_wstring(uintptr_t(mapping.h))+L" "+std::to_wstring(uintptr_t(requestReady.h))+L" "+std::to_wstring(uintptr_t(responseReady.h))+L" "+(extended?L"1":L"0")+L" "+std::to_wstring(uintptr_t(parentWatch.h));
     bool ok=UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherit,sizeof(inherit),nullptr,nullptr) && CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,nullptr,&si.StartupInfo,&pi);
     DeleteProcThreadAttributeList(list); HeapFree(GetProcessHeap(),0,list);
     if(!ok) return false; process.h=pi.hProcess; CloseHandle(pi.hThread);
     CloseHandle(childIn.h); childIn.h=nullptr; CloseHandle(childOut.h); childOut.h=nullptr; CloseHandle(childErr.h); childErr.h=nullptr;
     alive=true; Response r; uint32_t machine=0;
-    if(FAILED(call(Hello,{},r))||!get(r,machine)||machine!=0xa641) { fail(); return false; }
+    if(FAILED(call(Hello,{uint32_t(extended)},r))||!get(r,machine)||machine!=0xa641) { fail(); return false; }
     OutputDebugStringA("DXVK Opt7: ARM64EC D3D9 adapter bridge connected\n"); return true;
   }
   HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r,const void* payload=nullptr,uint64_t bytes=0,void* readback=nullptr,uint32_t readBytes=0) {
@@ -63,7 +67,7 @@ public:
     std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>8||serial==UINT32_MAX||!payloadSize(bytes)||(bytes&&!payload)||!payloadSize(readBytes)||(readBytes&&!readback)||(bytes&&readBytes)) return E_FAIL;
     Request q; q.op=op; q.serial=++serial; q.bytes=uint32_t(bytes); unsigned i=0; for(auto a:args) q.args[i++]=a;
     if(bytes)std::memcpy(shared.p,payload,size_t(bytes));
-    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
+    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!SetEvent(requestReady.h)||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
     if(readBytes&&HRESULT(r.status)==S_OK){uint32_t actual=0;if(!get(r,actual)||actual!=readBytes){fail();return E_FAIL;}std::memcpy(readback,shared.p,readBytes);}
     return HRESULT(r.status);
   }
@@ -74,15 +78,16 @@ public:
   }
 };
 #include "device.h"
-class Front final: public IDirect3D9 {
-  std::atomic<ULONG> refs{1}; Bridge bridge;
+class Front final: public IDirect3D9Ex {
+  std::atomic<ULONG> refs{1}; Bridge bridge; bool extended=false;
 public:
-  bool start(){return bridge.start();}
+  bool start(bool ex=false){extended=ex;return bridge.start(ex);}
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
     if(!out)return E_POINTER; *out=nullptr;
     static constexpr GUID unknown={0,0,0,{0xc0,0,0,0,0,0,0,0x46}};
     static constexpr GUID d3d={0x81bdcbca,0x64d4,0x426d,{0xae,0x8d,0xad,1,0x47,0xf4,0x27,0x5c}};
-    if(!IsEqualGUID(iid,unknown)&&!IsEqualGUID(iid,d3d))return E_NOINTERFACE; *out=static_cast<IDirect3D9*>(this); AddRef(); return S_OK;
+    static constexpr GUID d3dex={0x02177241,0x69fc,0x400c,{0x8f,0xf1,0x93,0xa4,0x4d,0xf6,0x86,0x1d}};
+    if(!IsEqualGUID(iid,unknown)&&!IsEqualGUID(iid,d3d)&&!(extended&&IsEqualGUID(iid,d3dex)))return E_NOINTERFACE; *out=static_cast<IDirect3D9*>(this); AddRef(); return S_OK;
   }
   ULONG STDMETHODCALLTYPE AddRef() override {return ++refs;}
   ULONG STDMETHODCALLTYPE Release() override {auto n=--refs;if(!n)delete this;return n;}
@@ -106,12 +111,13 @@ public:
     if(!out)return D3DERR_INVALIDCALL;*out=nullptr;
     if(!params||!params->Windowed||!focus||(flags&D3DCREATE_ADAPTERGROUP_DEVICE))return D3DERR_INVALIDCALL;
     auto pp=packParams(*params);if(!pp.window)pp.window=uint32_t(uintptr_t(focus));
-    Response r;auto hr=bridge.call(DevCreate,{adapter,uint32_t(type),uint32_t(uintptr_t(focus)),flags},r,&pp,sizeof(pp));
+    Response r;auto hr=bridge.call(DevCreate,{adapter,uint32_t(type),uint32_t(uintptr_t(focus)),flags,uint32_t(extended)},r,&pp,sizeof(pp));
     if(FAILED(hr))return hr;if(!get(r,pp)){bridge.status(DevRelease,{});return E_FAIL;}
-    auto* d=new(std::nothrow) Device(bridge,this,{adapter,type,focus,flags});if(!d){bridge.status(DevRelease,{});return E_OUTOFMEMORY;}
+    auto* d=new(std::nothrow) Device(bridge,this,{adapter,type,focus,flags},extended);if(!d){bridge.status(DevRelease,{});return E_OUTOFMEMORY;}
     *params=unpackParams(pp);*out=d;return hr;
   }
+#include "front_ex.inc"
 };
 extern "C" BOOL WINAPI DllMain(HINSTANCE h,DWORD reason,LPVOID) {if(reason==DLL_PROCESS_ATTACH) self=h;return TRUE;}
 extern "C" __declspec(dllexport) IDirect3D9* WINAPI Direct3DCreate9(UINT sdk) {if(sdk!=D3D_SDK_VERSION)return nullptr;auto* f=new(std::nothrow) Front;if(!f)return nullptr;if(!f->start()){f->Release();return nullptr;}return f;}
-extern "C" __declspec(dllexport) HRESULT WINAPI Direct3DCreate9Ex(UINT,IDirect3D9Ex** out) {if(out)*out=nullptr;return E_NOTIMPL;}
+extern "C" __declspec(dllexport) HRESULT WINAPI Direct3DCreate9Ex(UINT sdk,IDirect3D9Ex** out) {if(!out)return E_POINTER;*out=nullptr;if(sdk!=D3D_SDK_VERSION)return D3DERR_INVALIDCALL;auto* f=new(std::nothrow) Front;if(!f)return E_OUTOFMEMORY;if(!f->start(true)){f->Release();return D3DERR_NOTAVAILABLE;}*out=f;return S_OK;}

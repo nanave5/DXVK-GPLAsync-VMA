@@ -15,7 +15,7 @@ public:
   RemoteProxy(Device* dev,uint32_t i):d(dev),id(i){d->addObject(static_cast<T*>(this),Kind,id);d->AddRef();}
   ~RemoteProxy(){d->removeObject(static_cast<T*>(this),Kind,id);d->Release();}
   ULONG STDMETHODCALLTYPE AddRef() override{return ++refs;}
-  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete static_cast<Derived*>(this);return n;}
+  ULONG STDMETHODCALLTYPE Release() override{auto n=d->dropProxy(static_cast<T*>(this),refs);if(!n)delete static_cast<Derived*>(this);return n;}
   HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9** out) override{if(!out)return D3DERR_INVALIDCALL;*out=d;d->AddRef();return S_OK;}
 };
 class Surface final : public RemoteProxy<IDirect3DSurface9,Surface,6> {
@@ -34,12 +34,11 @@ public:
   HRESULT STDMETHODCALLTYPE GetDesc(D3DSURFACE_DESC* out) override{return rpc().value(SurfaceAction,{8,id},out);}
   HRESULT STDMETHODCALLTYPE LockRect(D3DLOCKED_RECT* out,const RECT* rect,DWORD fl) override{
     if(!out)return D3DERR_INVALIDCALL;*out={};if(locked)return D3DERR_INVALIDCALL;
-    if(rect)return E_NOTIMPL; // partial rectangles are not implemented
     D3DSURFACE_DESC desc{};auto hr=GetDesc(&desc);if(FAILED(hr))return hr;
-    auto layout=textureLayout(uint32_t(desc.Format),desc.Width,desc.Height);if(!layout.pitch)return E_NOTIMPL;
+    auto layout=rect?regionLayout(uint32_t(desc.Format),desc.Width,desc.Height,rect->left,rect->top,rect->right,rect->bottom):textureLayout(uint32_t(desc.Format),desc.Width,desc.Height);if(!layout.pitch)return E_NOTIMPL;
     auto size=uint32_t(uint64_t(layout.pitch)*layout.rows);
     try{staging.resize(size);}catch(...){return E_OUTOFMEMORY;}
-    Response r;hr=rpc().call(SurfaceLock,{id,fl,size},r,nullptr,0,staging.data(),size);if(hr!=S_OK)return hr;
+    Response r;hr=rect?rpc().call(SurfaceLock,{id,fl,size,1,uint32_t(rect->left),uint32_t(rect->top),uint32_t(rect->right),uint32_t(rect->bottom)},r,nullptr,0,staging.data(),size):rpc().call(SurfaceLock,{id,fl,size},r,nullptr,0,staging.data(),size);if(hr!=S_OK)return hr;
     locked=true;flags=fl;out->Pitch=INT(layout.pitch);out->pBits=staging.data();return S_OK;
   }
   HRESULT STDMETHODCALLTYPE UnlockRect() override{if(!locked)return D3DERR_INVALIDCALL;
@@ -96,8 +95,9 @@ public:
 #include "stage3_textures.h"
 
 template<class T> HRESULT Device::remoteObject(uint32_t kind,Op op,std::initializer_list<uint32_t> args,T** out,const void* data,uint64_t size){
-  if(!out)return D3DERR_INVALIDCALL;*out=nullptr;Response r;auto hr=b.call(op,args,r,data,size);if(FAILED(hr))return hr;
+  std::lock_guard<std::recursive_mutex> lock(factoryMutex);if(!out)return D3DERR_INVALIDCALL;*out=nullptr;Response r;auto hr=b.call(op,args,r,data,size);if(FAILED(hr))return hr;
   uint32_t id=0;if(!get(r,id))return E_FAIL;if(!id)return hr;
+  if(auto* prior=existing(kind,id)){*out=static_cast<T*>(prior);b.status(ResRelease,{kind,id});return hr;}
   try{
     if constexpr(std::is_same_v<T,IDirect3DSurface9>)*out=new Surface(this,id);
     else if constexpr(std::is_same_v<T,IDirect3DVertexDeclaration9>)*out=new Declaration(this,id);

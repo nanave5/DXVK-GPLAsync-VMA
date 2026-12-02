@@ -6,13 +6,20 @@
 
 namespace hybrid {
 constexpr uint32_t Magic = 0x374b5644; // DVK7, little endian
-constexpr uint32_t Version = 3;
+constexpr uint32_t Version = 4;
 enum Op : uint32_t { Hello=1, Count, Identifier, ModeCount, EnumMode, DisplayMode,
   DeviceType, DeviceFormat, MultiSample, DepthMatch, FormatConversion, Caps, Stop, DevCreate, DevRelease, DevReset, DevPresent, DevClear, DevDrawUP,
   ResCreate, ResRelease, ResUpload, ResBind, ShaderCreate, ShaderBind,
-  DevCall, DevGet, DevData, TexCreate, TexInfo, TexUpload, TexBind, TexUpdate, SurfaceCreate, SurfaceGet, SurfaceBind, SurfaceAction, SurfaceLock, SurfaceUnlock, DeclCreate, DeclGet, DeclBind, BlockCreate, BlockAction, QueryCreate, QueryAction, IndexedUP, SwapCreate, SwapGet, SwapAction, ExtraTexCreate, ExtraTexInfo, VolumeGet, VolumeInfo, VolumeLock, VolumeUnlock, ConstantGet, BufferLock, BufferUnlock, LastOp };
+  DevCall, DevGet, DevData, TexCreate, TexInfo, TexUpload, TexBind, TexUpdate, SurfaceCreate, SurfaceGet, SurfaceBind, SurfaceAction, SurfaceLock, SurfaceUnlock, DeclCreate, DeclGet, DeclBind, BlockCreate, BlockAction, QueryCreate, QueryAction, IndexedUP, SwapCreate, SwapGet, SwapAction, ExtraTexCreate, ExtraTexInfo, VolumeGet, VolumeInfo, VolumeLock, VolumeUnlock, ConstantGet, BufferLock, BufferUnlock, ApiEx, DeviceEx, DeviceExtra, BoundGet, ObjectInfo, LastOp };
 constexpr uint32_t MaxPayload=16u*1024u*1024u;
 struct PayloadView { const uint8_t* ptr; size_t bytes; const uint8_t* data() const {return ptr;} size_t size() const {return bytes;} bool empty() const {return !bytes;} };
+enum ExApi : uint32_t { ExModeCount, ExEnumMode, ExDisplayMode, ExLuid };
+enum ExDevice : uint32_t { ExPresent, ExReset, ExGetPriority, ExSetPriority, ExVBlank, ExSetLatency, ExGetLatency, ExCheckState, ExDisplay, ExRenderTarget, ExOffscreen, ExDepth, ExKernel, ExCompose, ExResidency };
+enum ExtraDevice : uint32_t { ExtraClipSet, ExtraClipGet, ExtraPaletteSet, ExtraPaletteGet, ExtraSoftwareVP, ExtraNPatchSet, ExtraNPatchGet, ExtraCursorSet, ExtraCursorPos, ExtraCursorShow, ExtraGammaSet, ExtraGammaGet, ExtraProcessVertices, ExtraRectPatch, ExtraTriPatch };
+struct BoundResult { uint32_t id,kind,offset,stride; };
+static_assert(sizeof(BoundResult)==16);
+struct DisplayModeResult { uint32_t mode[6]; uint32_t rotation; };
+static_assert(sizeof(DisplayModeResult)==28);
 struct RectPair { int32_t src[4], dst[4]; uint32_t mask; };
 static_assert(sizeof(RectPair)==36);
 inline uint64_t vertexCount(uint32_t type,uint32_t count);
@@ -48,6 +55,14 @@ inline TextureLayout textureLayout(uint32_t format,uint32_t width,uint32_t heigh
   }
   if(pitch>MaxPayload||rows>MaxPayload/pitch)return {};
   return {uint32_t(pitch),uint32_t(rows)};
+}
+// Both architectures compute the same tight layout. BC rectangles must begin
+// on block boundaries; only the final right/bottom edges may be unaligned.
+inline TextureLayout regionLayout(uint32_t format,uint32_t width,uint32_t height,int32_t left,int32_t top,int32_t right,int32_t bottom){
+  if(left<0||top<0||right<=left||bottom<=top||uint32_t(right)>width||uint32_t(bottom)>height)return {};
+  bool block=format==0x31545844||format==0x32545844||format==0x33545844||format==0x34545844||format==0x35545844||format==0x31495441||format==0x32495441;
+  if(block&&((left%4)||(top%4)||(right%4&&uint32_t(right)!=width)||(bottom%4&&uint32_t(bottom)!=height)))return {};
+  return textureLayout(format,uint32_t(right-left),uint32_t(bottom-top));
 }
 struct AdapterId {
   char driver[512], description[512], deviceName[32];

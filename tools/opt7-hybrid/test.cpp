@@ -11,7 +11,7 @@ int main(int argc,char** argv){
   Request q; q.op=Hello;q.serial=1;assert(valid(q));q.serial=0;assert(!valid(q));q.serial=1;q.op=LastOp;assert(!valid(q));q.op=Count;
   q.bytes=MaxPayload;assert(valid(q));q.bytes=MaxPayload+1;assert(!valid(q));q.bytes=0;
   assert(vertexCount(4,2)==6&&vertexCount(5,2)==4&&vertexCount(99,1)==0);
-  assert(Version==3&&sizeof(RectPair)==36);
+  assert(Version==4&&sizeof(RectPair)==36);
   assert(indexedBytes(4,1,3,20,2)==66);
   assert(indexedBytes(4,1,3,20,4)==72);
   assert(!indexedBytes(4,1,3,20,1));
@@ -19,7 +19,7 @@ int main(int argc,char** argv){
   assert(!indexedBytes(4,1,UINT32_MAX,UINT32_MAX,4));
   assert(!indexedBytes(4,1,0,20,2));
   assert(!indexedBytes(99,1,3,20,2));
-  q.op=SurfaceLock;assert(valid(q));q.version=2;assert(!valid(q));q.version=Version;q.op=Count;
+  q.op=SurfaceLock;assert(valid(q));q.version=3;assert(!valid(q));q.version=Version;q.op=Count;
   assert(vertexCount(4,UINT32_MAX)==uint64_t(UINT32_MAX)*3);
   auto l=textureLayout(21,4,4);assert(l.pitch==16&&l.rows==4);
   l=textureLayout(0x31545844,5,7);assert(l.pitch==16&&l.rows==2);
@@ -28,6 +28,15 @@ int main(int argc,char** argv){
   l=textureLayout(116,16,4);assert(l.pitch==256&&l.rows==4);
   l=textureLayout(0x32495441,5,7);assert(l.pitch==32&&l.rows==2);
   assert(!textureLayout(21,UINT32_MAX,UINT32_MAX).pitch&&!textureLayout(999,4,4).pitch);
+  auto region=regionLayout(21,64,64,2,3,6,9);assert(region.pitch==16&&region.rows==6);
+  assert(!regionLayout(21,64,64,-1,0,4,4).pitch);
+  assert(!regionLayout(21,64,64,2,3,65,9).pitch);
+  assert(!regionLayout(21,64,64,2,3,2,9).pitch);
+  assert(!regionLayout(0x31545844,10,11,1,0,8,8).pitch);
+  assert(!regionLayout(0x31545844,10,11,4,4,9,8).pitch);
+  region=regionLayout(0x31545844,10,11,4,4,10,11);assert(region.pitch==16&&region.rows==2);
+  BoundResult obj{3,5,16,20},obj2{};Response out;put(out,obj);assert(get(out,obj2)&&obj2.id==3&&obj2.kind==5&&obj2.offset==16&&obj2.stride==20);
+  q.op=ApiEx;assert(valid(q));q.op=DeviceEx;assert(valid(q));q.op=BoundGet;assert(valid(q));q.op=Count;
   uint32_t vs[]={0xfffe0200,0x02000001,0,0,0x0000ffff};
   assert(shaderTokenCount(vs,5,3)==5&&!shaderTokenCount(vs,4,3)&&!shaderTokenCount(vs,5,4));
   uint32_t ps[]={0xffff0300,0x0001fffe,123,0x0000ffff};assert(shaderTokenCount(ps,4,4)==4);

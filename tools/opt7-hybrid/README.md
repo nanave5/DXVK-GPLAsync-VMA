@@ -1,4 +1,4 @@
-# Opt7 Hybrid strict — Stage 3 (experimental, NOT a game WCP)
+# Opt7 Hybrid strict — Stage 4 (experimental, NOT a game WCP)
 
 The x86 D3D9 frontend sends requests to a separate ARM64EC worker, which loads
 and verifies the actual Opt6 ARM64EC DXVK DLL (CHPE metadata). The standard
@@ -29,19 +29,38 @@ or incompatible backend, IPC failures and unsupported methods fail explicitly.
 - Smoke test adds exact pixel readback from a 16x16 native render target,
   backbuffer, declaration, state block, optional event query and 30 frames.
 
+## Stage 4 additions
+
+- Protocol version 4. Request/response auto-reset events replace sleep/pipe polling.
+  The frontend waits for the response or worker death and dispatches sent window
+  messages. The worker observes parent termination while idle. RPC remains
+  synchronous (one outstanding command); this does not change HRESULT ordering.
+- Separate native Direct3DCreate9Ex entry point with real native CreateDeviceEx,
+  adapter mode enumeration/LUID, PresentEx, ResetEx, frame latency, priority,
+  residency, display mode, VBlank, Ex surfaces, kernels and ComposeRects.
+  Ex still uses the worker-owned child window; shared resource handles, exclusive
+  fullscreen, and SwapChain9Ex are not supported.
+- Native clip plane, palettes, gamma, cursor, NPatch, ProcessVertices and patch
+  calls. Whether a particular function is supported is up to the native DXVK.
+- Bound resource getters (texture, stream, indices, shaders) return real native
+  data. Worker reference leases and a synchronized local registry reuse live
+  proxies for repeated getters of the same native interface pointer and kind.
+  This is not full IUnknown identity for every cross-interface/container case.
+- Partial surface/2D/cube locks, including checked block-aligned BC regions.
+  Volume boxes remain full-level only. Added portable checks and an Ex smoke
+  test (`opt7-test.exe --ex`) plus a bound-buffer identity test.
+
 ## Limitations / remaining work
 
-This is still an experimental subset, not a completed D3D9 runtime. Full COM
-identity across getter calls, GetContainer, private data and several resource
-getters, SM1, partial locks, multi-window and fullscreen/exclusive mode,
-multiple devices, D3D9Ex and D3D8/10/11/DXGI are incomplete or absent. Calls to
-unsupported APIs do not fall back. The worker owns one render child window;
-Wine/FEX window integration and actual Vulkan WSI are unverified. Large or
-unsupported layouts are rejected. The 16 MiB mapping is per bridge, not per
-resource; separate frontend staging is retained for application lock pointers.
-Draw/state calls remain synchronous, and IPC cost may negate native gains.
-Batching/async need explicit ordering and error semantics before enabling them.
-No gameplay, performance, or full Windows compilation claim is made.
+Experimental subset, NOT a completed D3D runtime. Full COM identity across
+interfaces, GetContainer, private data, SM1, partial volume locks, dirty
+regions, multi-window and exclusive fullscreen, multiple devices, SwapChain9Ex
+and D3D8/10/11/DXGI remain incomplete or absent. Unsupported operations fail
+without fallback. Batching/asynchronous commands are not enabled: deferring
+HRESULT-returning calls would change their ordering and failure semantics.
+The native backend's actual Wine/FEX child window and Vulkan WSI behavior,
+GPU execution and gameplay have not been verified. The stage requires a
+compatible ARM64EC Wine/FEX runtime. This is not a WCP.
 
 ## Build and runtime test
 
@@ -51,7 +70,7 @@ artifact, not a WCP. Keep the EXEs and DLLs together in an isolated directory.
 With compatible ARM64EC Wine/FEX, run `wine opt7-test.exe`. Verify the native
 DXVK log, exact pixel test and visible triangle. Rename the worker or backend
 DLL and run `wine opt7-test.exe --missing` to test fail-closed startup. Restore
-it before the regular test. No x86 backend is bundled. Do not install this
+it before the regular test. Run `wine opt7-test.exe --ex` for the Ex path. No x86 backend is bundled. Do not install this
 bridge as a production WCP.
 
 `test.cpp` exercises the portable wire ABI, bounds, shader token lengths,

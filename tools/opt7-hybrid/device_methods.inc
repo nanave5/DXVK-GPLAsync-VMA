@@ -1,4 +1,4 @@
-HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override { return qi(iid_device(),riid,ppvObject,static_cast<IDirect3DDevice9*>(this)); }
+HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) override { static constexpr GUID ex{0xb18b10ce,0x2649,0x405a,{0x87,0x0f,0x95,0xf7,0x77,0xd4,0x31,0x3a}};auto base=iid_device();if(extended)return queryProxy(ex,riid,ppvObject,static_cast<IDirect3DDevice9Ex*>(this),&base);return qi(base,riid,ppvObject,static_cast<IDirect3DDevice9*>(this)); }
 ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
 ULONG STDMETHODCALLTYPE Release() override { auto n=--refs;if(!n)delete this;return n; }
 HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return b.status(DevCall,{M_TestCooperativeLevel}); }
@@ -8,9 +8,9 @@ HRESULT STDMETHODCALLTYPE GetDirect3D(IDirect3D9** ppD3D9) override { if(!ppD3D9
 HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS9* pCaps) override { return b.value(DevGet,{M_GetDeviceCaps},pCaps); }
 HRESULT STDMETHODCALLTYPE GetDisplayMode(UINT iSwapChain, D3DDISPLAYMODE* pMode) override { return b.value(DevGet,{M_GetDisplayMode,uint32_t(iSwapChain)},pMode); }
 HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS *pParameters) override { if(!pParameters)return D3DERR_INVALIDCALL;*pParameters=creation;return S_OK; }
-HRESULT STDMETHODCALLTYPE SetCursorProperties(UINT XHotSpot, UINT YHotSpot, IDirect3DSurface9* pCursorBitmap) override { OutputDebugStringA("Opt7 unsupported: SetCursorProperties\n");return E_NOTIMPL; }
-void STDMETHODCALLTYPE SetCursorPosition(int X, int Y, DWORD Flags) override { OutputDebugStringA("Opt7 unsupported: SetCursorPosition\n"); }
-BOOL STDMETHODCALLTYPE ShowCursor(BOOL bShow) override { OutputDebugStringA("Opt7 unsupported: ShowCursor\n");return {}; }
+HRESULT STDMETHODCALLTYPE SetCursorProperties(UINT XHotSpot, UINT YHotSpot, IDirect3DSurface9* pCursorBitmap) override { uint32_t id=0;if(!pCursorBitmap||!lookup(pCursorBitmap,6,id))return D3DERR_INVALIDCALL;return b.status(DeviceExtra,{ExtraCursorSet,XHotSpot,YHotSpot,id}); }
+void STDMETHODCALLTYPE SetCursorPosition(int X, int Y, DWORD Flags) override { b.status(DeviceExtra,{ExtraCursorPos,uint32_t(X),uint32_t(Y),Flags}); }
+BOOL STDMETHODCALLTYPE ShowCursor(BOOL bShow) override { BOOL old=FALSE;b.value(DeviceExtra,{ExtraCursorShow,uint32_t(bShow)},&old);return old; }
 HRESULT STDMETHODCALLTYPE CreateAdditionalSwapChain(D3DPRESENT_PARAMETERS* pPresentationParameters, IDirect3DSwapChain9** pSwapChain) override { return makeSwap(pPresentationParameters,pSwapChain); }
 HRESULT STDMETHODCALLTYPE GetSwapChain(UINT iSwapChain, IDirect3DSwapChain9** pSwapChain) override { return remoteObject(10,SwapGet,{iSwapChain},pSwapChain); }
 UINT STDMETHODCALLTYPE GetNumberOfSwapChains() override { uint32_t n=0;b.value(SwapAction,{0,0},&n);return n; }
@@ -19,8 +19,8 @@ HRESULT STDMETHODCALLTYPE Present(const RECT *src_rect, const RECT *dst_rect, HW
 HRESULT STDMETHODCALLTYPE GetBackBuffer(UINT iSwapChain, UINT iBackBuffer, D3DBACKBUFFER_TYPE Type, IDirect3DSurface9** ppBackBuffer) override { return remoteObject(6,SurfaceGet,{0,iSwapChain,iBackBuffer,uint32_t(Type)},ppBackBuffer); }
 HRESULT STDMETHODCALLTYPE GetRasterStatus(UINT iSwapChain, D3DRASTER_STATUS* pRasterStatus) override { return b.value(DevGet,{M_GetRasterStatus,uint32_t(iSwapChain)},pRasterStatus); }
 HRESULT STDMETHODCALLTYPE SetDialogBoxMode(BOOL bEnableDialogs) override { return b.status(DevCall,{M_SetDialogBoxMode,uint32_t(bEnableDialogs)}); }
-void STDMETHODCALLTYPE SetGammaRamp(UINT swapchain_idx, DWORD flags, const D3DGAMMARAMP *ramp) override { OutputDebugStringA("Opt7 unsupported: SetGammaRamp\n"); }
-void STDMETHODCALLTYPE GetGammaRamp(UINT iSwapChain, D3DGAMMARAMP* pRamp) override { OutputDebugStringA("Opt7 unsupported: GetGammaRamp\n"); }
+void STDMETHODCALLTYPE SetGammaRamp(UINT swapchain_idx, DWORD flags, const D3DGAMMARAMP *ramp) override { if(ramp)b.data(DeviceExtra,{ExtraGammaSet,swapchain_idx,flags},ramp,sizeof(*ramp)); }
+void STDMETHODCALLTYPE GetGammaRamp(UINT iSwapChain, D3DGAMMARAMP* pRamp) override { if(pRamp)b.value(DeviceExtra,{ExtraGammaGet,iSwapChain},pRamp); }
 HRESULT STDMETHODCALLTYPE CreateTexture(UINT Width, UINT Height, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DTexture9** ppTexture, HANDLE* pSharedHandle) override { if(pSharedHandle){if(ppTexture)*ppTexture=nullptr;return E_NOTIMPL;}return makeTexture(Width,Height,Levels,Usage,Format,Pool,ppTexture); }
 HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT Width, UINT Height, UINT Depth, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DVolumeTexture9** ppVolumeTexture, HANDLE* pSharedHandle) override { if(pSharedHandle){if(ppVolumeTexture)*ppVolumeTexture=nullptr;return E_NOTIMPL;}return remoteObject(12,ExtraTexCreate,{12,Width,Height,Depth,Levels,Usage,uint32_t(Format),uint32_t(Pool)},ppVolumeTexture); }
 HRESULT STDMETHODCALLTYPE CreateCubeTexture(UINT EdgeLength, UINT Levels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, IDirect3DCubeTexture9** ppCubeTexture, HANDLE* pSharedHandle) override { if(pSharedHandle){if(ppCubeTexture)*ppCubeTexture=nullptr;return E_NOTIMPL;}return remoteObject(11,ExtraTexCreate,{11,EdgeLength,Levels,Usage,uint32_t(Format),uint32_t(Pool)},ppCubeTexture); }
@@ -53,8 +53,8 @@ HRESULT STDMETHODCALLTYPE SetLight(DWORD index, const D3DLIGHT9 *light) override
 HRESULT STDMETHODCALLTYPE GetLight(DWORD Index, D3DLIGHT9* arg1) override { return b.value(DevGet,{M_GetLight,uint32_t(Index)},arg1); }
 HRESULT STDMETHODCALLTYPE LightEnable(DWORD Index, BOOL Enable) override { return b.status(DevCall,{M_LightEnable,uint32_t(Index),uint32_t(Enable)}); }
 HRESULT STDMETHODCALLTYPE GetLightEnable(DWORD Index, BOOL* pEnable) override { return b.value(DevGet,{M_GetLightEnable,uint32_t(Index)},pEnable); }
-HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD index, const float *plane) override { OutputDebugStringA("Opt7 unsupported: SetClipPlane\n");return E_NOTIMPL; }
-HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD Index, float* pPlane) override { OutputDebugStringA("Opt7 unsupported: GetClipPlane\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE SetClipPlane(DWORD index, const float *plane) override { if(!plane)return D3DERR_INVALIDCALL;return b.data(DeviceExtra,{ExtraClipSet,index},plane,16); }
+HRESULT STDMETHODCALLTYPE GetClipPlane(DWORD Index, float* pPlane) override { if(!pPlane)return D3DERR_INVALIDCALL;Response r;auto hr=b.call(DeviceExtra,{ExtraClipGet,Index},r);if(SUCCEEDED(hr)){if(r.size!=16)return E_FAIL;std::memcpy(pPlane,r.data,16);}return hr; }
 HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE State, DWORD Value) override { return b.status(DevCall,{M_SetRenderState,uint32_t(State),uint32_t(Value)}); }
 HRESULT STDMETHODCALLTYPE GetRenderState(D3DRENDERSTATETYPE State, DWORD* pValue) override { return b.value(DevGet,{M_GetRenderState,uint32_t(State)},pValue); }
 HRESULT STDMETHODCALLTYPE CreateStateBlock(D3DSTATEBLOCKTYPE Type, IDirect3DStateBlock9** ppSB) override { return remoteObject(8,BlockCreate,{0,uint32_t(Type)},ppSB); }
@@ -62,28 +62,28 @@ HRESULT STDMETHODCALLTYPE BeginStateBlock() override { return b.status(BlockCrea
 HRESULT STDMETHODCALLTYPE EndStateBlock(IDirect3DStateBlock9** ppSB) override { return remoteObject(8,BlockCreate,{2},ppSB); }
 HRESULT STDMETHODCALLTYPE SetClipStatus(const D3DCLIPSTATUS9 *clip_status) override { return b.data(DevData,{M_SetClipStatus},clip_status,sizeof(*clip_status)); }
 HRESULT STDMETHODCALLTYPE GetClipStatus(D3DCLIPSTATUS9* pClipStatus) override { return b.value(DevGet,{M_GetClipStatus},pClipStatus); }
-HRESULT STDMETHODCALLTYPE GetTexture(DWORD Stage, IDirect3DBaseTexture9** ppTexture) override { if(ppTexture)*ppTexture=nullptr;OutputDebugStringA("Opt7 unsupported: GetTexture\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE GetTexture(DWORD Stage, IDirect3DBaseTexture9** ppTexture) override { if(!ppTexture)return D3DERR_INVALIDCALL;*ppTexture=nullptr;void* obj=nullptr;auto hr=bound(5,Stage,&obj);if(SUCCEEDED(hr))*ppTexture=static_cast<IDirect3DBaseTexture9*>(obj);return hr; }
 HRESULT STDMETHODCALLTYPE SetTexture(DWORD Stage, IDirect3DBaseTexture9* pTexture) override { return bindTexture(Stage,pTexture); }
 HRESULT STDMETHODCALLTYPE GetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD* pValue) override { return b.value(DevGet,{M_GetTextureStageState,uint32_t(Stage),uint32_t(Type)},pValue); }
 HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD Stage, D3DTEXTURESTAGESTATETYPE Type, DWORD Value) override { return b.status(DevCall,{M_SetTextureStageState,uint32_t(Stage),uint32_t(Type),uint32_t(Value)}); }
 HRESULT STDMETHODCALLTYPE GetSamplerState(DWORD Sampler, D3DSAMPLERSTATETYPE Type, DWORD* pValue) override { return b.value(DevGet,{M_GetSamplerState,uint32_t(Sampler),uint32_t(Type)},pValue); }
 HRESULT STDMETHODCALLTYPE SetSamplerState(DWORD Sampler, D3DSAMPLERSTATETYPE Type, DWORD Value) override { return b.status(DevCall,{M_SetSamplerState,uint32_t(Sampler),uint32_t(Type),uint32_t(Value)}); }
 HRESULT STDMETHODCALLTYPE ValidateDevice(DWORD* pNumPasses) override { return b.value(DevGet,{M_ValidateDevice},pNumPasses); }
-HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT palette_idx, const PALETTEENTRY *entries) override { OutputDebugStringA("Opt7 unsupported: SetPaletteEntries\n");return E_NOTIMPL; }
-HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT PaletteNumber, PALETTEENTRY* pEntries) override { OutputDebugStringA("Opt7 unsupported: GetPaletteEntries\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE SetPaletteEntries(UINT palette_idx, const PALETTEENTRY *entries) override { if(!entries)return D3DERR_INVALIDCALL;return b.data(DeviceExtra,{ExtraPaletteSet,palette_idx},entries,256*sizeof(*entries)); }
+HRESULT STDMETHODCALLTYPE GetPaletteEntries(UINT PaletteNumber, PALETTEENTRY* pEntries) override { if(!pEntries)return D3DERR_INVALIDCALL;Response r;auto hr=b.call(DeviceExtra,{ExtraPaletteGet,PaletteNumber},r);if(SUCCEEDED(hr)){if(r.size!=256*sizeof(*pEntries))return E_FAIL;std::memcpy(pEntries,r.data,r.size);}return hr; }
 HRESULT STDMETHODCALLTYPE SetCurrentTexturePalette(UINT PaletteNumber) override { return b.status(DevCall,{M_SetCurrentTexturePalette,uint32_t(PaletteNumber)}); }
 HRESULT STDMETHODCALLTYPE GetCurrentTexturePalette(UINT *PaletteNumber) override { return b.value(DevGet,{M_GetCurrentTexturePalette},PaletteNumber); }
 HRESULT STDMETHODCALLTYPE SetScissorRect(const RECT *rect) override { return b.data(DevData,{M_SetScissorRect},rect,sizeof(*rect)); }
 HRESULT STDMETHODCALLTYPE GetScissorRect(RECT* pRect) override { return b.value(DevGet,{M_GetScissorRect},pRect); }
 HRESULT STDMETHODCALLTYPE SetSoftwareVertexProcessing(BOOL bSoftware) override { return b.status(DevCall,{M_SetSoftwareVertexProcessing,uint32_t(bSoftware)}); }
-BOOL STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { OutputDebugStringA("Opt7 unsupported: GetSoftwareVertexProcessing\n");return {}; }
-HRESULT STDMETHODCALLTYPE SetNPatchMode(float nSegments) override { OutputDebugStringA("Opt7 unsupported: SetNPatchMode\n");return E_NOTIMPL; }
-float STDMETHODCALLTYPE GetNPatchMode() override { OutputDebugStringA("Opt7 unsupported: GetNPatchMode\n");return {}; }
+BOOL STDMETHODCALLTYPE GetSoftwareVertexProcessing() override { BOOL v=FALSE;b.value(DeviceExtra,{ExtraSoftwareVP},&v);return v; }
+HRESULT STDMETHODCALLTYPE SetNPatchMode(float nSegments) override { uint32_t v;std::memcpy(&v,&nSegments,4);return b.status(DeviceExtra,{ExtraNPatchSet,v}); }
+float STDMETHODCALLTYPE GetNPatchMode() override { float v=0;b.value(DeviceExtra,{ExtraNPatchGet},&v);return v; }
 HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType, UINT StartVertex, UINT PrimitiveCount) override { return b.status(DevCall,{M_DrawPrimitive,uint32_t(PrimitiveType),uint32_t(StartVertex),uint32_t(PrimitiveCount)}); }
 HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE arg0, INT BaseVertexIndex, UINT MinVertexIndex, UINT NumVertices, UINT startIndex, UINT primCount) override { return b.status(DevCall,{M_DrawIndexedPrimitive,uint32_t(arg0),uint32_t(BaseVertexIndex),uint32_t(MinVertexIndex),uint32_t(NumVertices),uint32_t(startIndex),uint32_t(primCount)}); }
 HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE primitive_type, UINT primitive_count, const void *data, UINT stride) override { auto n=vertexCount(uint32_t(primitive_type),primitive_count);if(!n||!stride||!data||n>MaxPayload/stride)return D3DERR_INVALIDCALL;return b.data(DevDrawUP,{uint32_t(primitive_type),primitive_count,stride},data,n*stride); }
 HRESULT STDMETHODCALLTYPE DrawIndexedPrimitiveUP(D3DPRIMITIVETYPE primitive_type, UINT min_vertex_idx, UINT vertex_count, UINT primitive_count, const void *index_data, D3DFORMAT index_format, const void *data, UINT stride) override { return indexedUP(primitive_type,min_vertex_idx,vertex_count,primitive_count,index_data,index_format,data,stride); }
-HRESULT STDMETHODCALLTYPE ProcessVertices(UINT SrcStartIndex, UINT DestIndex, UINT VertexCount, IDirect3DVertexBuffer9* pDestBuffer, IDirect3DVertexDeclaration9* pVertexDecl, DWORD Flags) override { OutputDebugStringA("Opt7 unsupported: ProcessVertices\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE ProcessVertices(UINT SrcStartIndex, UINT DestIndex, UINT VertexCount, IDirect3DVertexBuffer9* pDestBuffer, IDirect3DVertexDeclaration9* pVertexDecl, DWORD Flags) override { uint32_t vb=0,decl=0;if(!pDestBuffer||!lookup(pDestBuffer,1,vb)||!lookup(pVertexDecl,7,decl))return D3DERR_INVALIDCALL;return b.status(DeviceExtra,{ExtraProcessVertices,SrcStartIndex,DestIndex,VertexCount,vb,decl,Flags}); }
 HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(const D3DVERTEXELEMENT9 *elements, IDirect3DVertexDeclaration9 **declaration) override { return makeDeclaration(elements,declaration); }
 HRESULT STDMETHODCALLTYPE SetVertexDeclaration(IDirect3DVertexDeclaration9* pDecl) override { uint32_t id=0;if(!lookup(pDecl,7,id))return D3DERR_INVALIDCALL;return b.status(DeclBind,{id}); }
 HRESULT STDMETHODCALLTYPE GetVertexDeclaration(IDirect3DVertexDeclaration9** ppDecl) override { return remoteObject(7,DeclGet,{0},ppDecl); }
@@ -91,7 +91,7 @@ HRESULT STDMETHODCALLTYPE SetFVF(DWORD FVF) override { return b.status(DevCall,{
 HRESULT STDMETHODCALLTYPE GetFVF(DWORD* pFVF) override { return b.value(DevGet,{M_GetFVF},pFVF); }
 HRESULT STDMETHODCALLTYPE CreateVertexShader(const DWORD *byte_code, IDirect3DVertexShader9 **shader) override { return makeShader<IDirect3DVertexShader9,3>(byte_code,shader); }
 HRESULT STDMETHODCALLTYPE SetVertexShader(IDirect3DVertexShader9* pShader) override { return bindShader(3,pShader); }
-HRESULT STDMETHODCALLTYPE GetVertexShader(IDirect3DVertexShader9** ppShader) override { if(ppShader)*ppShader=nullptr;OutputDebugStringA("Opt7 unsupported: GetVertexShader\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE GetVertexShader(IDirect3DVertexShader9** ppShader) override { if(!ppShader)return D3DERR_INVALIDCALL;*ppShader=nullptr;void* obj=nullptr;auto hr=bound(3,0,&obj);if(SUCCEEDED(hr))*ppShader=static_cast<IDirect3DVertexShader9*>(obj);return hr; }
 HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT reg_idx, const float *data, UINT count) override { return b.data(DevData,{M_SetVertexShaderConstantF,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*16); }
 HRESULT STDMETHODCALLTYPE GetVertexShaderConstantF(UINT StartRegister, float* pConstantData, UINT Vector4fCount) override { return getConstants(0,StartRegister,pConstantData,Vector4fCount,16); }
 HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT reg_idx, const int *data, UINT count) override { return b.data(DevData,{M_SetVertexShaderConstantI,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*16); }
@@ -99,21 +99,21 @@ HRESULT STDMETHODCALLTYPE GetVertexShaderConstantI(UINT StartRegister, int* pCon
 HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT reg_idx, const BOOL *data, UINT count) override { return b.data(DevData,{M_SetVertexShaderConstantB,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*4); }
 HRESULT STDMETHODCALLTYPE GetVertexShaderConstantB(UINT StartRegister, BOOL* pConstantData, UINT BoolCount) override { return getConstants(2,StartRegister,pConstantData,BoolCount,4); }
 HRESULT STDMETHODCALLTYPE SetStreamSource(UINT StreamNumber, IDirect3DVertexBuffer9* pStreamData, UINT OffsetInBytes, UINT Stride) override { return bindBuffer(1,pStreamData,StreamNumber,OffsetInBytes,Stride); }
-HRESULT STDMETHODCALLTYPE GetStreamSource(UINT StreamNumber, IDirect3DVertexBuffer9** ppStreamData, UINT* OffsetInBytes, UINT* pStride) override { if(ppStreamData)*ppStreamData=nullptr;OutputDebugStringA("Opt7 unsupported: GetStreamSource\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE GetStreamSource(UINT StreamNumber, IDirect3DVertexBuffer9** ppStreamData, UINT* OffsetInBytes, UINT* pStride) override { if(!ppStreamData||!OffsetInBytes||!pStride)return D3DERR_INVALIDCALL;*ppStreamData=nullptr;void* obj=nullptr;auto hr=bound(1,StreamNumber,&obj,OffsetInBytes,pStride);if(SUCCEEDED(hr))*ppStreamData=static_cast<IDirect3DVertexBuffer9*>(obj);return hr; }
 HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT StreamNumber, UINT Divider) override { return b.status(DevCall,{M_SetStreamSourceFreq,uint32_t(StreamNumber),uint32_t(Divider)}); }
 HRESULT STDMETHODCALLTYPE GetStreamSourceFreq(UINT StreamNumber, UINT* Divider) override { return b.value(DevGet,{M_GetStreamSourceFreq,uint32_t(StreamNumber)},Divider); }
 HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9* pIndexData) override { return bindBuffer(2,pIndexData,0,0,0); }
-HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9** ppIndexData) override { if(ppIndexData)*ppIndexData=nullptr;OutputDebugStringA("Opt7 unsupported: GetIndices\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE GetIndices(IDirect3DIndexBuffer9** ppIndexData) override { if(!ppIndexData)return D3DERR_INVALIDCALL;*ppIndexData=nullptr;void* obj=nullptr;auto hr=bound(2,0,&obj);if(SUCCEEDED(hr))*ppIndexData=static_cast<IDirect3DIndexBuffer9*>(obj);return hr; }
 HRESULT STDMETHODCALLTYPE CreatePixelShader(const DWORD *byte_code, IDirect3DPixelShader9 **shader) override { return makeShader<IDirect3DPixelShader9,4>(byte_code,shader); }
 HRESULT STDMETHODCALLTYPE SetPixelShader(IDirect3DPixelShader9* pShader) override { return bindShader(4,pShader); }
-HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9** ppShader) override { if(ppShader)*ppShader=nullptr;OutputDebugStringA("Opt7 unsupported: GetPixelShader\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE GetPixelShader(IDirect3DPixelShader9** ppShader) override { if(!ppShader)return D3DERR_INVALIDCALL;*ppShader=nullptr;void* obj=nullptr;auto hr=bound(4,0,&obj);if(SUCCEEDED(hr))*ppShader=static_cast<IDirect3DPixelShader9*>(obj);return hr; }
 HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT reg_idx, const float *data, UINT count) override { return b.data(DevData,{M_SetPixelShaderConstantF,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*16); }
 HRESULT STDMETHODCALLTYPE GetPixelShaderConstantF(UINT StartRegister, float* pConstantData, UINT Vector4fCount) override { return getConstants(3,StartRegister,pConstantData,Vector4fCount,16); }
 HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT reg_idx, const int *data, UINT count) override { return b.data(DevData,{M_SetPixelShaderConstantI,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*16); }
 HRESULT STDMETHODCALLTYPE GetPixelShaderConstantI(UINT StartRegister, int* pConstantData, UINT Vector4iCount) override { return getConstants(4,StartRegister,pConstantData,Vector4iCount,16); }
 HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT reg_idx, const BOOL *data, UINT count) override { return b.data(DevData,{M_SetPixelShaderConstantB,uint32_t(reg_idx),uint32_t(count)},data,uint64_t(count)*4); }
 HRESULT STDMETHODCALLTYPE GetPixelShaderConstantB(UINT StartRegister, BOOL* pConstantData, UINT BoolCount) override { return getConstants(5,StartRegister,pConstantData,BoolCount,4); }
-HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT handle, const float *segment_count, const D3DRECTPATCH_INFO *patch_info) override { OutputDebugStringA("Opt7 unsupported: DrawRectPatch\n");return E_NOTIMPL; }
-HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT handle, const float *segment_count, const D3DTRIPATCH_INFO *patch_info) override { OutputDebugStringA("Opt7 unsupported: DrawTriPatch\n");return E_NOTIMPL; }
+HRESULT STDMETHODCALLTYPE DrawRectPatch(UINT handle, const float *segment_count, const D3DRECTPATCH_INFO *patch_info) override { uint8_t v[16+sizeof(D3DRECTPATCH_INFO)]{};if(segment_count)std::memcpy(v,segment_count,16);if(patch_info)std::memcpy(v+16,patch_info,sizeof(*patch_info));return b.data(DeviceExtra,{ExtraRectPatch,handle,uint32_t(segment_count!=nullptr),uint32_t(patch_info!=nullptr)},v,sizeof(v)); }
+HRESULT STDMETHODCALLTYPE DrawTriPatch(UINT handle, const float *segment_count, const D3DTRIPATCH_INFO *patch_info) override { uint8_t v[12+sizeof(D3DTRIPATCH_INFO)]{};if(segment_count)std::memcpy(v,segment_count,12);if(patch_info)std::memcpy(v+12,patch_info,sizeof(*patch_info));return b.data(DeviceExtra,{ExtraTriPatch,handle,uint32_t(segment_count!=nullptr),uint32_t(patch_info!=nullptr)},v,sizeof(v)); }
 HRESULT STDMETHODCALLTYPE DeletePatch(UINT Handle) override { return b.status(DevCall,{M_DeletePatch,uint32_t(Handle)}); }
 HRESULT STDMETHODCALLTYPE CreateQuery(D3DQUERYTYPE Type, IDirect3DQuery9** ppQuery) override { return makeQuery(Type,ppQuery); }
