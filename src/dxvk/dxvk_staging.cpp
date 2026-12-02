@@ -5,8 +5,9 @@ namespace dxvk {
   
   DxvkStagingBuffer::DxvkStagingBuffer(
     const Rc<DxvkDevice>&     device,
-          VkDeviceSize        size)
-  : m_device(device), m_offset(0), m_size(size) {
+          VkDeviceSize        size,
+          bool                recycle)
+  : m_device(device), m_offset(0), m_size(size), m_recycle(recycle) {
 
   }
 
@@ -39,11 +40,7 @@ namespace dxvk {
     if (alignedOffset + alignedSize > m_size || m_buffer == nullptr) {
       info.size = m_size;
 
-      // Free resources first if possible, in some rare
-      // situations this may help avoid a memory allocation.
-      m_buffer = nullptr;
-      m_buffer = m_device->createBuffer(info,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+      rotateBuffer(info);
       alignedOffset = 0;
     }
 
@@ -53,8 +50,42 @@ namespace dxvk {
   }
 
 
+  void DxvkStagingBuffer::rotateBuffer(const DxvkBufferCreateInfo& info) {
+    if (m_recycle) {
+      const bool underPressure = m_device->hasUploadMemoryPressure();
+      if (underPressure)
+        m_retired = { };
+
+      if (m_buffer != nullptr && m_buffer->isExclusivelyOwned())
+        return;
+
+      if (!underPressure) {
+        // Command-stream slices and GPU accesses hold their own references.
+        for (auto& buffer : m_retired) {
+          if (buffer != nullptr && buffer->isExclusivelyOwned()) {
+            std::swap(buffer, m_buffer);
+            return;
+          }
+        }
+
+        for (auto& buffer : m_retired) {
+          if (buffer == nullptr) {
+            buffer = std::move(m_buffer);
+            break;
+          }
+        }
+      }
+    }
+
+    m_buffer = nullptr;
+    m_buffer = m_device->createBuffer(info,
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  }
+
+
   void DxvkStagingBuffer::reset() {
     m_buffer = nullptr;
+    m_retired = { };
     m_offset = 0;
   }
   

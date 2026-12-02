@@ -1,10 +1,14 @@
 #pragma once
 
+#include <chrono>
+
 #include "dxvk_adapter.h"
 
 struct VmaAllocator_T;
 struct VmaAllocation_T;
+struct VmaPool_T;
 struct VmaAllocationInfo;
+struct VmaAllocationCreateInfo;
 
 namespace dxvk {
   
@@ -380,6 +384,8 @@ namespace dxvk {
       return m_vma != nullptr;
     }
 
+    bool hasUploadMemoryPressure();
+
     // An empty slice leaves the caller free to use the original allocator.
     DxvkMemory bindVmaResource(
       VkBuffer              buffer,
@@ -442,10 +448,20 @@ namespace dxvk {
     uint32_t m_sparseMemoryTypes = 0u;
 
     VmaAllocator_T* m_vma = nullptr;
+    std::array<VmaPool_T*, VK_MAX_MEMORY_TYPES> m_vmaUploadPools = { };
+    std::chrono::steady_clock::time_point m_nextUploadBudgetCheck = { };
+    bool m_uploadMemoryPressure = false;
     uint64_t m_vmaAllocations = 0;
     uint64_t m_vmaFallbacks = 0;
 
     void initVma();
+
+    // All pool access and budget updates run under m_mutex.
+    bool checkUploadMemoryPressure();
+
+    DxvkMemory bindVmaUploadBuffer(
+            VkBuffer                 buffer,
+      const VmaAllocationCreateInfo& createInfo);
 
     DxvkMemory finishVmaAllocation(
             VkResult           status,

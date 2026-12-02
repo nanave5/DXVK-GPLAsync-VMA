@@ -13,6 +13,7 @@ namespace dxvk {
   enum class D3D11CmdType {
     DrawIndirect,
     DrawIndirectIndexed,
+    BufferUpload,
   };
 
 

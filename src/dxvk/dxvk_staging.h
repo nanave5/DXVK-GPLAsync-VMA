@@ -1,6 +1,6 @@
 #pragma once
 
-#include <queue>
+#include <array>
 
 #include "dxvk_buffer.h"
 
@@ -23,10 +23,12 @@ namespace dxvk {
      *
      * \param [in] device DXVK device
      * \param [in] size Buffer size
+     * \param [in] recycle Reuse retired buffers when their last upload completes
      */
     DxvkStagingBuffer(
       const Rc<DxvkDevice>&     device,
-            VkDeviceSize        size);
+            VkDeviceSize        size,
+            bool                recycle = false);
 
     /**
      * \brief Frees staging buffer
@@ -55,6 +57,11 @@ namespace dxvk {
     Rc<DxvkBuffer>  m_buffer;
     VkDeviceSize    m_offset;
     VkDeviceSize    m_size;
+    bool            m_recycle;
+
+    std::array<Rc<DxvkBuffer>, 2> m_retired;
+
+    void rotateBuffer(const DxvkBufferCreateInfo& info);
 
   };
 

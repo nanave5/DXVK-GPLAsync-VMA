@@ -18,6 +18,11 @@ namespace dxvk {
     /// Use VMA for Vulkan memory owned by DXVK
     bool enableVma = true;
 
+    int32_t vmaBlockSizeMiB;
+    bool vmaUploadPool;
+    bool recycleD3d9Uploads;
+    bool mobileGpuTuning;
+
     /// Number of compiler threads
     /// when using the state cache
     int32_t numCompilerThreads;

@@ -43,11 +43,18 @@ namespace dxvk {
     callbacks.pUserData = this;
 
     VmaAllocatorCreateInfo info = { };
+    // Allocation, binding and release already hold m_mutex for heap accounting.
+    // Creation and destruction run outside the allocator's shared lifetime.
+    info.flags = VMA_ALLOCATOR_CREATE_EXTERNALLY_SYNCHRONIZED_BIT;
     info.physicalDevice = adapter->handle();
     info.device = m_device->vkd()->device();
     info.instance = vki->instance();
     info.vulkanApiVersion = VK_API_VERSION_1_3;
-    info.preferredLargeHeapBlockSize = 64ull << 20;
+    const int32_t configuredBlockSize = m_device->config().vmaBlockSizeMiB;
+    const uint32_t blockSizeMiB = configuredBlockSize > 0
+      ? uint32_t(std::clamp(configuredBlockSize, 8, 256))
+      : m_device->isMobileAdreno() ? 32u : 64u;
+    info.preferredLargeHeapBlockSize = VkDeviceSize(blockSizeMiB) << 20;
     info.pVulkanFunctions = &functions;
     info.pDeviceMemoryCallbacks = &callbacks;
 
@@ -69,7 +76,118 @@ namespace dxvk {
       return;
     }
 
-    Logger::info("DXVK VMA: enabled for DXVK-owned Vulkan memory");
+    Logger::info("DXVK VMA: enabled for DXVK-owned Vulkan memory (DXVK mutex)");
+    Logger::info(str::format("DXVK VMA: preferred block size=", blockSizeMiB,
+      " MiB, upload pool=", m_device->config().vmaUploadPool ? "on" : "off"));
+  }
+
+
+  bool DxvkMemoryAllocator::hasUploadMemoryPressure() {
+    if (!m_vma || !m_device->features().extMemoryBudget)
+      return false;
+
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+    return checkUploadMemoryPressure();
+  }
+
+
+  bool DxvkMemoryAllocator::checkUploadMemoryPressure() {
+    if (!m_device->features().extMemoryBudget)
+      return false;
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now < m_nextUploadBudgetCheck)
+      return m_uploadMemoryPressure;
+
+    m_nextUploadBudgetCheck = now + std::chrono::milliseconds(250);
+    m_uploadMemoryPressure = false;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT budget = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT };
+    VkPhysicalDeviceMemoryProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, &budget };
+    auto adapter = m_device->adapter();
+    adapter->vki()->vkGetPhysicalDeviceMemoryProperties2(adapter->handle(), &properties);
+
+    for (uint32_t i = 0; i < m_memProps.memoryTypeCount; i++) {
+      const auto flags = m_memProps.memoryTypes[i].propertyFlags;
+      if ((flags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+                != (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))
+        continue;
+
+      const uint32_t heap = m_memProps.memoryTypes[i].heapIndex;
+      const VkDeviceSize heapBudget = budget.heapBudget[heap];
+      const VkDeviceSize headroom = std::min<VkDeviceSize>(heapBudget / 8, 64ull << 20);
+      m_uploadMemoryPressure |= heapBudget && budget.heapUsage[heap] >= heapBudget - headroom;
+    }
+
+    if (m_uploadMemoryPressure) {
+      for (auto& pool : m_vmaUploadPools) {
+        if (!pool)
+          continue;
+
+        VmaStatistics stats = { };
+        vmaGetPoolStatistics(m_vma, pool, &stats);
+        if (!stats.allocationCount) {
+          vmaDestroyPool(m_vma, pool);
+          pool = nullptr;
+        }
+      }
+    }
+
+    return m_uploadMemoryPressure;
+  }
+
+
+  DxvkMemory DxvkMemoryAllocator::bindVmaUploadBuffer(
+          VkBuffer                 buffer,
+    const VmaAllocationCreateInfo& createInfo) {
+    constexpr VkDeviceSize MaxUploadSize = 4ull << 20;
+    constexpr VkDeviceSize UploadBlockSize = 8ull << 20;
+
+    VkMemoryDedicatedRequirements dedicated = { VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS };
+    VkMemoryRequirements2 requirements = { VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, &dedicated };
+    VkBufferMemoryRequirementsInfo2 query = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2 };
+    query.buffer = buffer;
+    const auto& vkd = m_device->vkd();
+    vkd->vkGetBufferMemoryRequirements2(vkd->device(), &query, &requirements);
+
+    const auto& req = requirements.memoryRequirements;
+    if (dedicated.requiresDedicatedAllocation || dedicated.prefersDedicatedAllocation
+     || req.size > MaxUploadSize || req.alignment > UploadBlockSize
+     || checkUploadMemoryPressure())
+      return DxvkMemory();
+
+    uint32_t memoryType = 0;
+    if (vmaFindMemoryTypeIndex(m_vma, req.memoryTypeBits, &createInfo, &memoryType) != VK_SUCCESS)
+      return DxvkMemory();
+
+    auto& pool = m_vmaUploadPools[memoryType];
+    if (!pool) {
+      VmaPoolCreateInfo poolInfo = { };
+      poolInfo.memoryTypeIndex = memoryType;
+      poolInfo.flags = VMA_POOL_CREATE_IGNORE_BUFFER_IMAGE_GRANULARITY_BIT;
+      poolInfo.blockSize = UploadBlockSize;
+      poolInfo.maxBlockCount = 2;
+      poolInfo.priority = createInfo.priority;
+
+      if (vmaCreatePool(m_vma, &poolInfo, &pool) != VK_SUCCESS)
+        return DxvkMemory();
+    }
+
+    auto poolAllocation = createInfo;
+    poolAllocation.pool = pool;
+    VmaAllocation allocation = nullptr;
+    VmaAllocationInfo info = { };
+    VkResult status = vmaAllocateMemory(m_vma, &req, &poolAllocation, &allocation, &info);
+
+    if (status != VK_SUCCESS)
+      return DxvkMemory();
+
+    status = vmaBindBufferMemory(m_vma, allocation, buffer);
+    if (status != VK_SUCCESS) {
+      vmaFreeMemory(m_vma, allocation);
+      return DxvkMemory();
+    }
+
+    return finishVmaAllocation(status, allocation, info);
   }
 
 
@@ -80,6 +198,14 @@ namespace dxvk {
 
     std::lock_guard<dxvk::mutex> lock(m_mutex);
     auto createInfo = vmaAllocationInfo(flags, hints);
+
+    if (buffer && (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
+     && hints.test(DxvkMemoryFlag::Transient) && m_device->config().vmaUploadPool) {
+      auto memory = bindVmaUploadBuffer(buffer, createInfo);
+      if (memory)
+        return memory;
+    }
+
     VmaAllocation allocation = nullptr;
     VmaAllocationInfo info = { };
 

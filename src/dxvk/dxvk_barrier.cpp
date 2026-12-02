@@ -50,8 +50,8 @@ namespace dxvk {
     | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
     | VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT;
 
-  DxvkBarrierSet:: DxvkBarrierSet(DxvkCmdBuffer cmdBuffer)
-  : m_cmdBuffer(cmdBuffer) {
+  DxvkBarrierSet::DxvkBarrierSet(DxvkCmdBuffer cmdBuffer, bool splitUploadBarriers)
+  : m_cmdBuffer(cmdBuffer), m_splitUploadBarriers(splitUploadBarriers) {
 
   }
 
@@ -91,14 +91,15 @@ namespace dxvk {
           VkPipelineStageFlags      dstStages,
           VkAccessFlags             dstAccess) {
     DxvkAccessFlags access = this->getAccessTypes(srcAccess);
-    
+    auto& barrier = bufferMemoryBarrier(srcStages, srcAccess, dstStages);
+
     m_allBarrierSrcStages |= srcStages;
-    m_memBarrier.srcStageMask  |= srcStages & StageDeviceMask;
-    m_memBarrier.srcAccessMask |= srcAccess & AccessWriteMask;
-    m_memBarrier.dstStageMask  |= dstStages & StageDeviceMask;
-    
+    barrier.srcStageMask  |= srcStages & StageDeviceMask;
+    barrier.srcAccessMask |= srcAccess & AccessWriteMask;
+    barrier.dstStageMask  |= dstStages & StageDeviceMask;
+
     if (access.test(DxvkAccess::Write)) {
-      m_memBarrier.dstAccessMask |= dstAccess & AccessDeviceMask;
+      barrier.dstAccessMask |= dstAccess & AccessDeviceMask;
 
       if (dstAccess & AccessHostMask) {
         m_hostBarrierSrcStages |= srcStages & StageDeviceMask;
@@ -108,6 +109,33 @@ namespace dxvk {
 
     m_bufSlices.insert(bufSlice.handle,
       DxvkBarrierBufferSlice(bufSlice.offset, bufSlice.length, access));
+  }
+
+
+  VkMemoryBarrier2& DxvkBarrierSet::bufferMemoryBarrier(
+          VkPipelineStageFlags srcStages,
+          VkAccessFlags srcAccess,
+          VkPipelineStageFlags dstStages) {
+    const VkPipelineStageFlags deviceDst = dstStages & StageDeviceMask;
+
+    // Keep pure transfer writes out of the combined graphics dependency.
+    // Broad stages and every other dependency retain the standard path.
+    if (!m_splitUploadBarriers || srcStages != VK_PIPELINE_STAGE_TRANSFER_BIT
+     || srcAccess != VK_ACCESS_TRANSFER_WRITE_BIT || !deviceDst
+     || (deviceDst & (VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT)))
+      return m_memBarrier;
+
+    for (uint32_t i = 0; i < m_uploadBarrierCount; i++) {
+      if (m_uploadBarriers[i].dstStageMask == deviceDst)
+        return m_uploadBarriers[i];
+    }
+
+    if (m_uploadBarrierCount == m_uploadBarriers.size())
+      return m_memBarrier;
+
+    auto& barrier = m_uploadBarriers[m_uploadBarrierCount++];
+    barrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    return barrier;
   }
   
   
@@ -311,10 +339,21 @@ namespace dxvk {
 
   void DxvkBarrierSet::recordCommands(const Rc<DxvkCommandList>& commandList) {
     VkDependencyInfo depInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
+    std::array<VkMemoryBarrier2, 5> dependencies;
 
     if (m_memBarrier.srcStageMask | m_memBarrier.dstStageMask) {
       depInfo.memoryBarrierCount = 1;
       depInfo.pMemoryBarriers = &m_memBarrier;
+    }
+
+    if (m_uploadBarrierCount) {
+      if (depInfo.memoryBarrierCount)
+        dependencies[0] = m_memBarrier;
+
+      std::copy_n(m_uploadBarriers.begin(), m_uploadBarrierCount,
+        dependencies.begin() + depInfo.memoryBarrierCount);
+      depInfo.memoryBarrierCount += m_uploadBarrierCount;
+      depInfo.pMemoryBarriers = dependencies.data();
     }
 
     if (!m_bufBarriers.empty()) {
@@ -375,6 +414,7 @@ namespace dxvk {
   
   void DxvkBarrierSet::reset() {
     m_allBarrierSrcStages = 0;
+    m_uploadBarrierCount = 0;
 
     m_memBarrier.srcStageMask = 0;
     m_memBarrier.srcAccessMask = 0;

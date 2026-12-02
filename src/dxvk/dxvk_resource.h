@@ -102,6 +102,11 @@ namespace dxvk {
         mask |= RdAccessMask;
       return bool(m_useCount.load() & mask);
     }
+
+    // The caller holds the only reference. This also excludes GPU accesses.
+    bool isExclusivelyOwned() const {
+      return m_useCount.load() == RefcountInc;
+    }
     
   private:
     

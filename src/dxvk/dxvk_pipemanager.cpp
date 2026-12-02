@@ -82,7 +82,8 @@ namespace dxvk {
 
   void DxvkPipelineWorkers::startWorkers() {
     if (!std::exchange(m_workersRunning, true)) {
-      // Use all available cores by default
+      // Keep CPU time available for the game on mobile Adreno with GPL.
+      const bool usesGpl = m_device->canUseGraphicsPipelineLibrary();
       uint32_t workerCount = dxvk::thread::hardware_concurrency();
 
       if (workerCount <  1) workerCount =  1;
@@ -92,8 +93,11 @@ namespace dxvk {
       if (env::is32BitHostPlatform())
         workerCount = std::min(workerCount, 16u);
 
-      if (m_device->config().numCompilerThreads > 0)
-        workerCount = m_device->config().numCompilerThreads;
+      const int32_t configuredCount = m_device->config().numCompilerThreads;
+      if (configuredCount > 0)
+        workerCount = configuredCount;
+      else if (configuredCount < 0 && usesGpl && m_device->isMobileAdreno())
+        workerCount = std::min(workerCount, 4u);
 
       // Number of workers that can process pipeline pipelines with normal
       // priority. Any other workers can only build high-priority pipelines.
@@ -105,7 +109,7 @@ namespace dxvk {
       for (size_t i = 0; i < workerCount; i++) {
         DxvkPipelinePriority priority = DxvkPipelinePriority::Normal;
 
-        if (m_device->canUseGraphicsPipelineLibrary()) {
+        if (usesGpl) {
           if (i >= npWorkerCount)
             priority = DxvkPipelinePriority::High;
           else if (i < lpWorkerCount)

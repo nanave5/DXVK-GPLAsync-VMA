@@ -50,7 +50,7 @@ namespace dxvk {
     , m_memoryAllocator ( )
     , m_shaderAllocator ( )
     , m_shaderModules   ( new D3D9ShaderModuleSet )
-    , m_stagingBuffer   ( dxvkDevice, StagingBufferSize )
+    , m_stagingBuffer   ( dxvkDevice, StagingBufferSize, dxvkDevice->config().recycleD3d9Uploads )
     , m_d3d9Options     ( dxvkDevice, pParent->GetInstance()->config() )
     , m_multithread     ( BehaviorFlags & D3DCREATE_MULTITHREADED )
     , m_isSWVP          ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) ? true : false )
@@ -1598,6 +1598,7 @@ namespace dxvk {
     if (m_state.depthStencil == ds)
       return D3D_OK;
 
+    DiscardDepthStencil(m_state.depthStencil.ptr());
     ConsiderFlush(GpuFlushType::ImplicitWeakHint);
     m_flags.set(D3D9DeviceFlag::DirtyFramebuffer);
 
@@ -1617,6 +1618,19 @@ namespace dxvk {
     UpdateActiveHazardsDS(UINT32_MAX);
 
     return D3D_OK;
+  }
+
+
+  void D3D9DeviceEx::DiscardDepthStencil(D3D9Surface* surface) {
+    if (!surface || !surface->GetCommonTexture()->Desc()->Discard || !m_dxvkDevice->useMobileGpuTuning())
+      return;
+
+    const auto& view = surface->GetDepthStencilView();
+    if (view != nullptr && !view->imageInfo().shared) {
+      EmitCs<false>([view] (DxvkContext* ctx) {
+        ctx->discardImageView(view, view->info().aspect);
+      });
+    }
   }
 
 
@@ -5201,19 +5215,20 @@ namespace dxvk {
     void* srcData = reinterpret_cast<uint8_t*>(srcSlice.mapPtr) + range.min;
     memcpy(slice.mapPtr, srcData, range.max - range.min);
 
-    EmitCs([
-      cDstSlice  = dstBuffer,
-      cSrcSlice  = slice.slice,
-      cDstOffset = range.min,
-      cLength    = range.max - range.min
-    ] (DxvkContext* ctx) {
-      ctx->copyBuffer(
-        cDstSlice.buffer(),
-        cDstSlice.offset() + cDstOffset,
-        cSrcSlice.buffer(),
-        cSrcSlice.offset(),
-        cLength);
-    });
+    const VkDeviceSize size = range.max - range.min;
+    if (size <= (64u << 10) && m_dxvkDevice->useMobileGpuTuning()) {
+      QueueBufferUpload(dstBuffer, range.min, slice.slice, size);
+    } else {
+      EmitCs([
+        cDstSlice  = dstBuffer,
+        cSrcSlice  = slice.slice,
+        cDstOffset = range.min,
+        cLength    = size
+      ] (DxvkContext* ctx) {
+        ctx->copyBuffer(cDstSlice.buffer(), cDstSlice.offset() + cDstOffset,
+          cSrcSlice.buffer(), cSrcSlice.offset(), cLength);
+      });
+    }
 
     pResource->DirtyRange().Clear();
     TrackBufferMappingBufferSequenceNumber(pResource);
@@ -5221,6 +5236,24 @@ namespace dxvk {
     UnmapTextures();
     ConsiderFlush(GpuFlushType::ImplicitWeakHint);
     return D3D_OK;
+  }
+
+
+  void D3D9DeviceEx::QueueBufferUpload(
+    const DxvkBufferSlice& dst, VkDeviceSize dstOffset,
+    const DxvkBufferSlice& src, VkDeviceSize size) {
+    if (!m_pendingUpload.tryAppend(dst, dstOffset, src, size)) {
+      EmitPendingBufferUpload();
+      m_pendingUpload.tryAppend(dst, dstOffset, src, size);
+    }
+  }
+
+
+  void D3D9DeviceEx::EmitPendingBufferUpload() {
+    auto upload = std::exchange(m_pendingUpload, DxvkBufferUploadBatch());
+    EmitCsRaw<false>([upload = std::move(upload)] (DxvkContext* ctx) {
+      ctx->uploadBufferRegions(upload.dst, upload.src, upload.count, upload.regions.data());
+    });
   }
 
 
@@ -5861,6 +5894,7 @@ namespace dxvk {
   void D3D9DeviceEx::EndFrame() {
     D3D9DeviceLock lock = LockDevice();
 
+    DiscardDepthStencil(m_state.depthStencil.ptr());
     EmitCs<false>([] (DxvkContext* ctx) {
       ctx->endFrame();
     });
@@ -6274,9 +6308,20 @@ namespace dxvk {
       const bool depthWrite = m_state.renderStates[D3DRS_ZWRITEENABLE];
 
       if (likely(sampleCount == VK_SAMPLE_COUNT_FLAG_BITS_MAX_ENUM || sampleCount == dsImageInfo.sampleCount)) {
+        auto layout = m_state.depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0, m_hazardLayout);
+
+        // The three depth/stencil enable states already invalidate framebuffer
+        // bindings when they change. Keep other layouts for writable views.
+        if (layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+         && !depthWrite && !m_state.renderStates[D3DRS_STENCILENABLE]
+         && m_state.renderStates[D3DRS_ADAPTIVETESS_X] != uint32_t(D3D9Format::NVDB)
+         && m_state.depthStencil->GetCommonTexture()->Desc()->Discard
+         && !dsImageInfo.shared && m_dxvkDevice->useMobileGpuTuning())
+          layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+
         attachments.depth = {
           m_state.depthStencil->GetDepthStencilView(),
-          m_state.depthStencil->GetDepthStencilLayout(depthWrite, m_activeHazardsDS != 0, m_hazardLayout) };
+          layout };
       }
     }
 
@@ -8096,7 +8141,7 @@ namespace dxvk {
     // We do not flush empty chunks, so if we are tracking a resource
     // immediately after a flush, we need to use the sequence number
     // of the previously submitted chunk to prevent deadlocks.
-    return m_csChunk->empty() ? m_csSeqNum : m_csSeqNum + 1;
+    return m_csChunk->empty() && !m_pendingUpload.count ? m_csSeqNum : m_csSeqNum + 1;
   }
 
 

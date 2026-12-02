@@ -12,6 +12,19 @@
 #include "dxvk_marker.h"
 
 namespace dxvk {
+
+  // Both buffers stay alive while the recorded copy regions are pending.
+  struct DxvkBufferUploadBatch {
+    static constexpr uint32_t MaxRegions = 8;
+
+    Rc<DxvkBuffer> dst;
+    Rc<DxvkBuffer> src;
+    std::array<VkBufferCopy2, MaxRegions> regions = { };
+    uint32_t count = 0;
+
+    bool tryAppend(const DxvkBufferSlice& destination, VkDeviceSize dstOffset,
+      const DxvkBufferSlice& source, VkDeviceSize size);
+  };
   
   /**
    * \brief DXVk context
@@ -490,6 +503,17 @@ namespace dxvk {
       const Rc<DxvkBuffer>&       srcBuffer,
             VkDeviceSize          srcOffset,
             VkDeviceSize          numBytes);
+
+    static constexpr uint32_t MaxBufferUploadRegions = DxvkBufferUploadBatch::MaxRegions;
+
+    void uploadBufferRegions(
+      const Rc<DxvkBuffer>& dstBuffer,
+      const Rc<DxvkBuffer>& srcBuffer,
+      uint32_t regionCount, const VkBufferCopy2* regions);
+
+    void enablePassDescriptorReuse() {
+      m_reusePassDescriptors = true;
+    }
     
     /**
      * \brief Copies overlapping buffer region
@@ -1399,6 +1423,7 @@ namespace dxvk {
     DxvkBarrierSet          m_execAcquires;
     DxvkBarrierSet          m_execBarriers;
     DxvkBarrierControlFlags m_barrierControl;
+    bool m_reusePassDescriptors = false;
 
     DxvkGpuQueryManager     m_queryManager;
     DxvkStagingBuffer       m_staging;

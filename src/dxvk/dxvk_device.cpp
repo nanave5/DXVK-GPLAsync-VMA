@@ -1,3 +1,5 @@
+#include <cstring>
+
 #include "dxvk_device.h"
 #include "dxvk_instance.h"
 
@@ -44,6 +46,20 @@ namespace dxvk {
 
   bool DxvkDevice::isUnifiedMemoryArchitecture() const {
     return m_adapter->isUnifiedMemoryArchitecture();
+  }
+
+
+  bool DxvkDevice::isMobileAdreno() const {
+    constexpr uint32_t QualcommVendorId = 0x5143;
+    const auto& properties = m_properties.core.properties;
+    return properties.vendorID == QualcommVendorId
+        || m_adapter->matchesDriver(VK_DRIVER_ID_MESA_TURNIP)
+        || std::strstr(properties.deviceName, "Turnip Adreno") != nullptr;
+  }
+
+
+  bool DxvkDevice::hasUploadMemoryPressure() {
+    return m_objects.memoryManager().hasUploadMemoryPressure();
   }
 
 

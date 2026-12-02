@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -507,7 +508,7 @@ namespace dxvk {
     
   public:
     
-    DxvkBarrierSet(DxvkCmdBuffer cmdBuffer);
+    DxvkBarrierSet(DxvkCmdBuffer cmdBuffer, bool splitUploadBarriers = false);
     ~DxvkBarrierSet();
 
     void accessMemory(
@@ -605,6 +606,7 @@ namespace dxvk {
     };
 
     DxvkCmdBuffer m_cmdBuffer;
+    bool m_splitUploadBarriers;
 
     VkPipelineStageFlags2 m_hostBarrierSrcStages = 0;
     VkAccessFlags2        m_hostBarrierDstAccess = 0;
@@ -612,11 +614,16 @@ namespace dxvk {
     VkPipelineStageFlags2 m_allBarrierSrcStages = 0;
 
     VkMemoryBarrier2 m_memBarrier = { VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
+    std::array<VkMemoryBarrier2, 4> m_uploadBarriers = { };
+    uint32_t m_uploadBarrierCount = 0;
     std::vector<VkBufferMemoryBarrier2> m_bufBarriers;
     std::vector<VkImageMemoryBarrier2>  m_imgBarriers;
 
     DxvkBarrierSubresourceSet<VkBuffer, DxvkBarrierBufferSlice> m_bufSlices;
     DxvkBarrierSubresourceSet<VkImage,  DxvkBarrierImageSlice>  m_imgSlices;
+
+    VkMemoryBarrier2& bufferMemoryBarrier(VkPipelineStageFlags srcStages,
+      VkAccessFlags srcAccess, VkPipelineStageFlags dstStages);
     
   };
   

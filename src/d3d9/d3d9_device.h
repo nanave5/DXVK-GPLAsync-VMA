@@ -1051,6 +1051,13 @@ namespace dxvk {
 
     template<bool AllowFlush = true, typename Cmd>
     void EmitCs(Cmd&& command) {
+      if (m_pendingUpload.count)
+        EmitPendingBufferUpload();
+      EmitCsRaw<AllowFlush>(std::forward<Cmd>(command));
+    }
+
+    template<bool AllowFlush, typename Cmd>
+    void EmitCsRaw(Cmd&& command) {
       if (unlikely(!m_csChunk->push(command))) {
         EmitCsChunk(std::move(m_csChunk));
         m_csChunk = AllocCsChunk();
@@ -1065,11 +1072,23 @@ namespace dxvk {
     void EmitCsChunk(DxvkCsChunkRef&& chunk);
 
     void FlushCsChunk() {
+      if (m_pendingUpload.count)
+        EmitPendingBufferUpload();
+
       if (likely(!m_csChunk->empty())) {
         EmitCsChunk(std::move(m_csChunk));
         m_csChunk = AllocCsChunk();
       }
     }
+
+    DxvkBufferUploadBatch m_pendingUpload;
+
+    void QueueBufferUpload(const DxvkBufferSlice& dst, VkDeviceSize dstOffset,
+      const DxvkBufferSlice& src, VkDeviceSize size);
+
+    void EmitPendingBufferUpload();
+
+    void DiscardDepthStencil(D3D9Surface* surface);
 
     // Device Reset detection for D3D9SwapChainEx::Present
     bool IsDeviceReset() {

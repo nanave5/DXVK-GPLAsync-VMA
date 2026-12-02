@@ -213,6 +213,14 @@ namespace dxvk {
      */
     bool isUnifiedMemoryArchitecture() const;
 
+    bool isMobileAdreno() const;
+
+    bool useMobileGpuTuning() const {
+      return m_options.mobileGpuTuning && isMobileAdreno();
+    }
+
+    bool hasUploadMemoryPressure();
+
     /**
      * \brief Checks whether graphics pipeline libraries can be used
      * \returns \c true if all required features are supported.

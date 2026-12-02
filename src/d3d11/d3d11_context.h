@@ -775,6 +775,13 @@ namespace dxvk {
     DxvkCsChunkRef              m_csChunk;
     D3D11CmdData*               m_cmdData;
 
+    struct BufferUploadData : D3D11CmdData {
+      BufferUploadData() : D3D11CmdData { D3D11CmdType::BufferUpload } { }
+      DxvkBufferUploadBatch batch;
+    };
+
+    void EmitBufferUpload(const DxvkBufferSlice& destination, const DxvkBufferSlice& staging);
+
     DxvkCsChunkRef AllocCsChunk();
     
     DxvkDataSlice AllocUpdateBufferSlice(size_t Size);

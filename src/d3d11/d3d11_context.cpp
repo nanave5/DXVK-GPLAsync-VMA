@@ -18,7 +18,7 @@ namespace dxvk {
     m_annotation(GetTypedContext(), Device),
     m_device    (Device),
     m_flags     (ContextFlags),
-    m_staging   (Device, StagingBufferSize),
+    m_staging   (Device, StagingBufferSize, !IsDeferred && Device->useMobileGpuTuning()),
     m_csFlags   (CsFlags),
     m_csChunk   (AllocCsChunk()),
     m_cmdData   (nullptr) {
@@ -1080,11 +1080,13 @@ namespace dxvk {
 
     // If possible, batch up multiple indirect draw calls of
     // the same type into one single multiDrawIndirect call
-    auto cmdData = static_cast<D3D11CmdDrawIndirectData*>(m_cmdData);
+    D3D11CmdDrawIndirectData* cmdData = nullptr;
     auto stride = 0u;
 
-    if (cmdData && cmdData->type == D3D11CmdType::DrawIndirectIndexed)
+    if (m_cmdData && m_cmdData->type == D3D11CmdType::DrawIndirectIndexed) {
+      cmdData = static_cast<D3D11CmdDrawIndirectData*>(m_cmdData);
       stride = GetIndirectCommandStride(cmdData, AlignedByteOffsetForArgs, sizeof(VkDrawIndexedIndirectCommand));
+    }
 
     if (stride) {
       cmdData->count += 1;
@@ -1115,11 +1117,13 @@ namespace dxvk {
 
     // If possible, batch up multiple indirect draw calls of
     // the same type into one single multiDrawIndirect call
-    auto cmdData = static_cast<D3D11CmdDrawIndirectData*>(m_cmdData);
+    D3D11CmdDrawIndirectData* cmdData = nullptr;
     auto stride = 0u;
 
-    if (cmdData && cmdData->type == D3D11CmdType::DrawIndirect)
+    if (m_cmdData && m_cmdData->type == D3D11CmdType::DrawIndirect) {
+      cmdData = static_cast<D3D11CmdDrawIndirectData*>(m_cmdData);
       stride = GetIndirectCommandStride(cmdData, AlignedByteOffsetForArgs, sizeof(VkDrawIndirectCommand));
+    }
 
     if (stride) {
       cmdData->count += 1;
@@ -5143,21 +5147,44 @@ namespace dxvk {
       DxvkBufferSlice stagingSlice = AllocStagingBuffer(Length);
       opt6::copy(stagingSlice.mapPtr(0), pSrcData, Length);
 
-      EmitCs([
-        cStagingSlice = std::move(stagingSlice),
-        cBufferSlice  = std::move(bufferSlice)
-      ] (DxvkContext* ctx) {
-        ctx->copyBuffer(
-          cBufferSlice.buffer(),
-          cBufferSlice.offset(),
-          cStagingSlice.buffer(),
-          cStagingSlice.offset(),
-          cBufferSlice.length());
-      });
+      if (!IsDeferred && Length <= (64u << 10) && m_device->useMobileGpuTuning()) {
+        EmitBufferUpload(bufferSlice, stagingSlice);
+      } else {
+        EmitCs([
+          cStagingSlice = std::move(stagingSlice),
+          cBufferSlice  = std::move(bufferSlice)
+        ] (DxvkContext* ctx) {
+          ctx->copyBuffer(
+            cBufferSlice.buffer(),
+            cBufferSlice.offset(),
+            cStagingSlice.buffer(),
+            cStagingSlice.offset(),
+            cBufferSlice.length());
+        });
+      }
     }
 
     if (pDstBuffer->HasSequenceNumber())
       GetTypedContext()->TrackBufferSequenceNumber(pDstBuffer);
+  }
+
+
+  template<typename ContextType>
+  void D3D11CommonContext<ContextType>::EmitBufferUpload(
+    const DxvkBufferSlice& destination, const DxvkBufferSlice& staging) {
+    // Append only to the last command of the active CS chunk. Draws, copies,
+    // recorded commands and chunk boundaries all change or clear m_cmdData.
+    if (m_cmdData && m_cmdData->type == D3D11CmdType::BufferUpload) {
+      auto* upload = static_cast<BufferUploadData*>(m_cmdData);
+      if (upload->batch.tryAppend(destination, 0, staging, destination.length()))
+        return;
+    }
+
+    auto* upload = EmitCsCmd<BufferUploadData>([] (DxvkContext* ctx, const BufferUploadData* data) {
+      const auto& batch = data->batch;
+      ctx->uploadBufferRegions(batch.dst, batch.src, batch.count, batch.regions.data());
+    });
+    upload->batch.tryAppend(destination, 0, staging, destination.length());
   }
 
 

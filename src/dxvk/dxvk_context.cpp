@@ -13,9 +13,9 @@ namespace dxvk {
     m_common      (&device->m_objects),
     m_sdmaAcquires(DxvkCmdBuffer::SdmaBuffer),
     m_sdmaBarriers(DxvkCmdBuffer::SdmaBuffer),
-    m_initBarriers(DxvkCmdBuffer::InitBuffer),
+    m_initBarriers(DxvkCmdBuffer::InitBuffer, device->useMobileGpuTuning()),
     m_execAcquires(DxvkCmdBuffer::ExecBuffer),
-    m_execBarriers(DxvkCmdBuffer::ExecBuffer),
+    m_execBarriers(DxvkCmdBuffer::ExecBuffer, device->useMobileGpuTuning()),
     m_queryManager(m_common->queryPool()),
     m_staging     (device, StagingBufferSize) {
     // Init framebuffer info with default render pass in case
@@ -451,6 +451,83 @@ namespace dxvk {
   }
   
   
+  bool DxvkBufferUploadBatch::tryAppend(
+    const DxvkBufferSlice& destination, VkDeviceSize dstOffset,
+    const DxvkBufferSlice& source, VkDeviceSize size) {
+    const VkDeviceSize offset = destination.offset() + dstOffset;
+
+    if (count && (dst != destination.buffer() || src != source.buffer() || count == regions.size()))
+      return false;
+
+    // Keep overlapping writes in distinct copies, in their original order.
+    for (uint32_t i = 0; i < count; i++) {
+      const auto& previous = regions[i];
+      if (offset < previous.dstOffset + previous.size && previous.dstOffset < offset + size)
+        return false;
+    }
+
+    if (!count) {
+      dst = destination.buffer();
+      src = source.buffer();
+    }
+
+    auto& region = regions[count++];
+    region = { VK_STRUCTURE_TYPE_BUFFER_COPY_2 };
+    region.srcOffset = source.offset();
+    region.dstOffset = offset;
+    region.size = size;
+    return true;
+  }
+
+
+  void DxvkContext::uploadBufferRegions(
+    const Rc<DxvkBuffer>& dstBuffer,
+    const Rc<DxvkBuffer>& srcBuffer,
+          uint32_t regionCount, const VkBufferCopy2* regions) {
+    if (regionCount == 1) {
+      const auto& region = regions[0];
+      this->copyBuffer(dstBuffer, region.dstOffset, srcBuffer, region.srcOffset, region.size);
+      return;
+    }
+
+    this->spillRenderPass(true);
+
+    const auto srcBase = srcBuffer->getSliceHandle();
+    const auto dstBase = dstBuffer->getSliceHandle();
+    std::array<VkBufferCopy2, MaxBufferUploadRegions> copies;
+
+    for (uint32_t i = 0; i < regionCount; i++) {
+      copies[i] = regions[i];
+      copies[i].srcOffset += srcBase.offset;
+      copies[i].dstOffset += dstBase.offset;
+
+      if (m_execBarriers.isBufferDirty(srcBuffer->getSliceHandle(regions[i].srcOffset, regions[i].size), DxvkAccess::Read)
+       || m_execBarriers.isBufferDirty(dstBuffer->getSliceHandle(regions[i].dstOffset, regions[i].size), DxvkAccess::Write))
+        m_execBarriers.recordCommands(m_cmd);
+    }
+
+    VkCopyBufferInfo2 info = { VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2 };
+    info.srcBuffer = srcBase.handle;
+    info.dstBuffer = dstBase.handle;
+    info.regionCount = regionCount;
+    info.pRegions = copies.data();
+    m_cmd->cmdCopyBuffer(DxvkCmdBuffer::ExecBuffer, &info);
+
+    for (uint32_t i = 0; i < regionCount; i++) {
+      const auto& region = regions[i];
+      m_execBarriers.accessBuffer(srcBuffer->getSliceHandle(region.srcOffset, region.size),
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+        srcBuffer->info().stages, srcBuffer->info().access);
+      m_execBarriers.accessBuffer(dstBuffer->getSliceHandle(region.dstOffset, region.size),
+        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+        dstBuffer->info().stages, dstBuffer->info().access);
+    }
+
+    m_cmd->trackResource<DxvkAccess::Write>(dstBuffer);
+    m_cmd->trackResource<DxvkAccess::Read>(srcBuffer);
+  }
+
+
   void DxvkContext::copyBufferRegion(
     const Rc<DxvkBuffer>&       dstBuffer,
           VkDeviceSize          dstOffset,
@@ -1980,6 +2057,16 @@ namespace dxvk {
           VkImageAspectFlags        discardAspects,
           VkImageAspectFlags        clearAspects,
           VkClearValue              clearValue) {
+    constexpr VkImageAspectFlags depthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+
+    // A pure discard has no value to write. If it cannot be folded into the
+    // next render pass, leave the layout and contents alone instead of drawing
+    // an empty pass. The API leaves the discarded contents undefined either way.
+    if (discardAspects && !clearAspects && !(discardAspects & ~depthStencil)
+     && !imageView->imageInfo().shared && m_device->useMobileGpuTuning()
+     && (attachmentIndex < 0 || !m_state.om.framebufferInfo.isWritable(attachmentIndex, discardAspects)))
+      return;
+
     DxvkColorAttachmentOps colorOp;
     colorOp.loadOp        = VK_ATTACHMENT_LOAD_OP_LOAD;
     colorOp.loadLayout    = imageView->imageInfo().layout;
@@ -4527,12 +4614,18 @@ namespace dxvk {
       this->applyRenderTargetLoadLayouts();
       this->flushClears(true);
 
-      // Make sure all graphics state gets reapplied on the next draw
-      m_descriptorState.dirtyStages(VK_SHADER_STAGE_ALL_GRAPHICS);
+      // Vulkan descriptor bindings survive the end of a rendering instance.
+      // A command buffer switch or a meta operation clears the cached pipeline.
+      // Pipeline and resource changes still dirty the sets through their own paths.
+      const bool keepDescriptorBindings = m_reusePassDescriptors && m_state.gp.pipeline != nullptr;
+      if (!keepDescriptorBindings) {
+        m_descriptorState.dirtyStages(VK_SHADER_STAGE_ALL_GRAPHICS);
+        m_flags.set(DxvkContextFlag::GpDirtyPipeline);
+        m_flags.clr(DxvkContextFlag::GpIndependentSets);
+      }
 
       m_flags.set(
         DxvkContextFlag::GpRenderPassBound,
-        DxvkContextFlag::GpDirtyPipeline,
         DxvkContextFlag::GpDirtyPipelineState,
         DxvkContextFlag::GpDirtyVertexBuffers,
         DxvkContextFlag::GpDirtyIndexBuffer,
@@ -4547,9 +4640,7 @@ namespace dxvk {
         DxvkContextFlag::GpDirtyDepthStencilState,
         DxvkContextFlag::DirtyPushConstants);
 
-      m_flags.clr(
-        DxvkContextFlag::GpRenderPassSuspended,
-        DxvkContextFlag::GpIndependentSets);
+      m_flags.clr(DxvkContextFlag::GpRenderPassSuspended);
 
       this->renderPassBindFramebuffer(
         m_state.om.framebufferInfo,
@@ -4791,14 +4882,19 @@ namespace dxvk {
 
     VkRenderingAttachmentInfo depthInfo = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
     VkImageAspectFlags depthStencilAspects = 0;
+    bool readOnlyDepthStencil = false;
 
     if (framebufferInfo.getDepthTarget().view != nullptr) {
       const auto& depthTarget = framebufferInfo.getDepthTarget();
       depthStencilAspects = depthTarget.view->info().aspect;
+      readOnlyDepthStencil = depthTarget.layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        && (!(depthStencilAspects & VK_IMAGE_ASPECT_DEPTH_BIT) || ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_LOAD)
+        && (!(depthStencilAspects & VK_IMAGE_ASPECT_STENCIL_BIT) || ops.depthOps.loadOpS == VK_ATTACHMENT_LOAD_OP_LOAD)
+        && m_device->useMobileGpuTuning();
       depthInfo.imageView = depthTarget.view->handle();
       depthInfo.imageLayout = depthTarget.layout;
       depthInfo.loadOp = ops.depthOps.loadOpD;
-      depthInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      depthInfo.storeOp = readOnlyDepthStencil ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
 
       if (ops.depthOps.loadOpD == VK_ATTACHMENT_LOAD_OP_CLEAR)
         depthInfo.clearValue.depthStencil.depth = ops.depthOps.clearValue.depth;
@@ -4808,7 +4904,7 @@ namespace dxvk {
 
     if (framebufferInfo.getDepthTarget().view != nullptr) {
       stencilInfo.loadOp = ops.depthOps.loadOpS;
-      stencilInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+      stencilInfo.storeOp = readOnlyDepthStencil ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE;
 
       if (ops.depthOps.loadOpS == VK_ATTACHMENT_LOAD_OP_CLEAR)
         stencilInfo.clearValue.depthStencil.stencil = ops.depthOps.clearValue.stencil;

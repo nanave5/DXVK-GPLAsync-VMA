@@ -29,6 +29,9 @@ namespace dxvk {
       ctx->beginRecording(cDevice->createCommandList());
 
       ctx->setBarrierControl(cBarrierControlFlags);
+
+      if (cDevice->useMobileGpuTuning())
+        ctx->enablePassDescriptorReuse();
     });
     
     ClearState();

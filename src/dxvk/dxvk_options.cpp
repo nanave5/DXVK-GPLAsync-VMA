@@ -17,7 +17,11 @@ namespace dxvk {
     enableStateCache      = config.getOption<bool>    ("dxvk.enableStateCache",       true);
     enableVma             = config.getOption<bool>    ("dxvk.enableVma",
       config.getOption<bool>("dxvk.enableVmaTextures", true));
-    numCompilerThreads    = config.getOption<int32_t> ("dxvk.numCompilerThreads",     0);
+    vmaBlockSizeMiB       = config.getOption<int32_t> ("dxvk.vmaBlockSizeMiB",        0);
+    vmaUploadPool         = config.getOption<bool>    ("dxvk.vmaUploadPool",          true);
+    recycleD3d9Uploads    = config.getOption<bool>    ("dxvk.recycleD3d9Uploads",     true);
+    mobileGpuTuning       = config.getOption<bool>    ("dxvk.mobileGpuTuning",        true);
+    numCompilerThreads    = config.getOption<int32_t> ("dxvk.numCompilerThreads",   -1);
     enableGraphicsPipelineLibrary = config.getOption<Tristate>("dxvk.enableGraphicsPipelineLibrary", Tristate::Auto);
     trackPipelineLifetime = config.getOption<Tristate>("dxvk.trackPipelineLifetime",  Tristate::Auto);
     useRawSsbo            = config.getOption<Tristate>("dxvk.useRawSsbo",             Tristate::Auto);

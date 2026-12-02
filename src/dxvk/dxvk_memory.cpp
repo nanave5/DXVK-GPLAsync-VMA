@@ -220,6 +220,12 @@ namespace dxvk {
     if (m_vma) {
       Logger::info(str::format("DXVK VMA: allocations=", m_vmaAllocations,
         ", fallbacks=", m_vmaFallbacks));
+
+      for (auto pool : m_vmaUploadPools) {
+        if (pool)
+          vmaDestroyPool(m_vma, pool);
+      }
+
       vmaDestroyAllocator(m_vma);
     }
   }
