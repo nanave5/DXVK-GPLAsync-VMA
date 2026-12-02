@@ -1,5 +1,6 @@
 #include "../../src/spirv/spirv_compression.h"
 #include "../../src/dxvk/dxvk_prewarm.h"
+#include "../../src/dxvk/dxvk_shader_history.h"
 #include "../../src/dxvk/dxvk_descriptor.h"
 #include <atomic>
 #include <cassert>
@@ -10,6 +11,30 @@
 
 using namespace dxvk;
 int main() {
+  struct Key { unsigned id; bool eq(const Key& k) const { return id == k.id; } };
+  DxvkShaderHistory<Key> history;
+  uint32_t words[] = { 1, 2, 3, 4 };
+  history.remember({1}, words, sizeof(words));
+  words[0] = 99;
+  assert(history.recent()[0]->words[0] == 1);
+  history.remember({2}, words, sizeof(words));
+  history.remember({1}, words, sizeof(words));
+  assert(history.recent()[0]->key.id == 1);
+  assert(history.recent()[0]->words[0] == 1);
+  history.remember({3}, words, 3);
+  assert(history.recent().size() == 2);
+  std::vector<uint32_t> large(history.MaxShaderBytes / 4, 7);
+  for (unsigned i = 4; i < 40; ++i)
+    history.remember({i}, large.data(), large.size() * 4);
+  auto records = history.recent(1000);
+  assert(records.size() == history.MaxBytes / history.MaxShaderBytes);
+  assert(records.front()->key.id == 39);
+  assert(history.recent().size() == history.WarmCount);
+  auto snapshot = records.back();
+  for (unsigned i = 40; i < 70; ++i)
+    history.remember({i}, large.data(), large.size() * 4);
+  assert(snapshot->words[0] == 7);
+  std::cout << "Opt7 Async4 owned shader history and bounds tests passed\n";
   std::mt19937 random(7);
   for (unsigned count : {0u, 1u, 2u, 31u, 32u, 33u, 1024u, 262144u}) {
     SpirvCodeBuffer input(count);

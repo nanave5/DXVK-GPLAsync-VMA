@@ -3,6 +3,7 @@
 #include "d3d9_caps.h"
 #include "d3d9_device.h"
 #include "d3d9_util.h"
+#include "../util/util_env.h"
 
 namespace dxvk {
 
@@ -54,24 +55,7 @@ namespace dxvk {
     const D3D9ConstantLayout& constantLayout = ShaderStage == VK_SHADER_STAGE_VERTEX_BIT
       ? pDevice->GetVertexConstantLayout()
       : pDevice->GetPixelConstantLayout();
-    m_shader       = pModule->compile(*pDxsoModuleInfo, name, AnalysisInfo, constantLayout);
-    m_isgn         = pModule->isgn();
-    m_usedSamplers = pModule->usedSamplers();
-
-    // Shift up these sampler bits so we can just
-    // do an or per-draw in the device.
-    // We shift by 17 because 16 ps samplers + 1 dmap (tess)
-    if (ShaderStage == VK_SHADER_STAGE_VERTEX_BIT)
-      m_usedSamplers <<= caps::MaxTexturesPS + 1;
-
-    m_usedRTs      = pModule->usedRTs();
-
-    m_info      = pModule->info();
-    m_meta      = pModule->meta();
-    m_constants = pModule->constants();
-    m_maxDefinedConst = pModule->maxDefinedConstant();
-
-    m_shader->setShaderKey(Key);
+    Translate(ShaderStage, Key, *pDxsoModuleInfo, AnalysisInfo, constantLayout, *pModule);
 
     if (dumpPath.size() != 0) {
       std::ofstream dumpStream(
@@ -84,6 +68,76 @@ namespace dxvk {
     pDevice->GetDXVKDevice()->registerShader(m_shader);
   }
 
+
+  void D3D9CommonShader::Translate(VkShaderStageFlagBits stage, const DxvkShaderKey& key,
+    const DxsoModuleInfo& info, const DxsoAnalysisInfo& analysis,
+    const D3D9ConstantLayout& layout, DxsoModule& module) {
+    m_shader       = module.compile(info, key.toString(), analysis, layout);
+    m_isgn         = module.isgn();
+    m_usedSamplers = module.usedSamplers();
+
+    // Shift up these sampler bits so we can just
+    // do an or per-draw in the device.
+    // We shift by 17 because 16 ps samplers + 1 dmap (tess)
+    if (stage == VK_SHADER_STAGE_VERTEX_BIT)
+      m_usedSamplers <<= caps::MaxTexturesPS + 1;
+
+    m_usedRTs      = module.usedRTs();
+
+    m_info      = module.info();
+    m_meta      = module.meta();
+    m_constants = module.constants();
+    m_maxDefinedConst = module.maxDefinedConstant();
+
+    m_shader->setShaderKey(key);
+
+  }
+
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+  static DxvkShaderHistory<DxvkShaderKey>& dxsoHistory() {
+    static DxvkShaderHistory<DxvkShaderKey> history;
+    return history;
+  }
+
+  static bool dxsoPrewarmEnabled() {
+    static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXSO") != "0";
+    return enabled;
+  }
+#endif
+
+  void D3D9ShaderModuleSet::Prewarm(const DxsoModuleInfo& info,
+    const D3D9ConstantLayout& vs, const D3D9ConstantLayout& ps) noexcept {
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    try {
+      if (!dxsoPrewarmEnabled()) return;
+      auto records = dxsoHistory().recent();
+      if (records.empty()) return;
+      m_prewarm.request([this, info, vs, ps, records = std::move(records)] {
+        for (const auto& record : records) {
+          if (m_prewarm.stopping()) break;
+          try {
+            const auto stage = static_cast<VkShaderStageFlagBits>(record->key.type());
+            DxsoReader reader(reinterpret_cast<const char*>(record->words.data()));
+            DxsoModule module(reader);
+            if (module.info().shaderStage() != stage ||
+                module.info().majorVersion() > info.options.shaderModel)
+              continue;
+            auto analysis = module.analyze();
+            if (analysis.bytecodeByteLength != record->size()) continue;
+            D3D9CommonShader shader;
+            shader.Translate(stage, record->key, info, analysis,
+              stage == VK_SHADER_STAGE_VERTEX_BIT ? vs : ps, module);
+            std::lock_guard<dxvk::mutex> lock(m_mutex);
+            if (m_modules.find(record->key) == m_modules.end())
+              m_prepared.emplace(record->key, std::move(shader));
+          } catch (...) { /* No speculative failure escapes into the API. */ }
+        }
+      });
+    } catch (...) { }
+#else
+    (void)info; (void)vs; (void)ps;
+#endif
+  }
 
   void D3D9ShaderModuleSet::GetShaderModule(
             D3D9DeviceEx*         pDevice,
@@ -110,6 +164,7 @@ namespace dxvk {
       ShaderStage,
       Sha1Hash::compute(pShaderBytecode, info.bytecodeByteLength));
 
+    bool prepared = false;
     // Use the shader's unique key for the lookup
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       
@@ -118,20 +173,40 @@ namespace dxvk {
         *pShaderModule = entry->second;
         return;
       }
+      auto warm = m_prepared.find(lookupKey);
+      if (warm != m_prepared.end()) {
+        if (pDevice->GetOptions()->shaderDumpPath.empty()) {
+          *pShaderModule = std::move(warm->second);
+          prepared = true;
+        }
+        m_prepared.erase(warm);
+      }
     }
     
     // This shader has not been compiled yet, so we have to create a
     // new module. This takes a while, so we won't lock the structure.
-    *pShaderModule = D3D9CommonShader(
-      pDevice, ShaderStage, lookupKey,
-      pDxbcModuleInfo, pShaderBytecode,
-      info, &module);
+    if (prepared) {
+      Logger::debug(str::format("DXVK Opt7 Async4 DXSO prewarm hit: ", lookupKey.toString()));
+      pDevice->GetDXVKDevice()->registerShader(pShaderModule->GetShader());
+    } else {
+      *pShaderModule = D3D9CommonShader(
+        pDevice, ShaderStage, lookupKey,
+        pDxbcModuleInfo, pShaderBytecode, info, &module);
+    }
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    // Only store bytecode which has passed the original translator.
+    if (dxsoPrewarmEnabled()) {
+      try { dxsoHistory().remember(lookupKey, pShaderBytecode, info.bytecodeByteLength); }
+      catch (...) { }
+    }
+#endif
     
     // Insert the new module into the lookup table. If another thread
     // has compiled the same shader in the meantime, we should return
     // that object instead and discard the newly created module.
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       
+      m_prepared.erase(lookupKey);
       auto status = m_modules.insert({ lookupKey, *pShaderModule });
       if (!status.second) {
         *pShaderModule = status.first->second;

@@ -185,6 +185,9 @@ namespace dxvk {
     m_activeRTsWhichAreTextures = 0;
     m_alphaSwizzleRTs = 0;
     m_lastHazardsRT = 0;
+
+    if (m_d3d9Options.shaderDumpPath.empty())
+      m_shaderModules->Prewarm(DxsoModuleInfo{m_dxsoOptions}, m_vsLayout, m_psLayout);
   }
 
 

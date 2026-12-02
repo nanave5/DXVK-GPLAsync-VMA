@@ -6,6 +6,8 @@
 #include "d3d9_mem.h"
 
 #include <array>
+#include "../dxvk/dxvk_prewarm.h"
+#include "../dxvk/dxvk_shader_history.h"
 
 namespace dxvk {
 
@@ -55,6 +57,11 @@ namespace dxvk {
     uint32_t GetMaxDefinedConstant() const { return m_maxDefinedConst; }
 
   private:
+    friend class D3D9ShaderModuleSet;
+
+    void Translate(VkShaderStageFlagBits stage, const DxvkShaderKey& key,
+      const DxsoModuleInfo& info, const DxsoAnalysisInfo& analysis,
+      const D3D9ConstantLayout& layout, DxsoModule& module);
 
     DxsoIsgn              m_isgn;
     uint32_t              m_usedSamplers;
@@ -189,6 +196,11 @@ namespace dxvk {
     
   public:
     
+    ~D3D9ShaderModuleSet() { m_prewarm.stop(); }
+
+    void Prewarm(const DxsoModuleInfo& info, const D3D9ConstantLayout& vs,
+      const D3D9ConstantLayout& ps) noexcept;
+
     void GetShaderModule(
             D3D9DeviceEx*         pDevice,
             D3D9CommonShader*     pShaderModule,
@@ -205,6 +217,8 @@ namespace dxvk {
       DxvkShaderKey,
       D3D9CommonShader,
       DxvkHash, DxvkEq> m_modules;
+    std::unordered_map<DxvkShaderKey, D3D9CommonShader, DxvkHash, DxvkEq> m_prepared;
+    DxvkPrewarmWorker m_prewarm;
     
   };
 

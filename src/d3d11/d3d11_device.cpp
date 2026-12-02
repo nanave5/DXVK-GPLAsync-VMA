@@ -52,6 +52,8 @@ namespace dxvk {
     m_initializer = new D3D11Initializer(this);
     m_context     = new D3D11ImmediateContext(this, m_dxvkDevice);
     m_d3d10Device = new D3D10Device(this, m_context.ptr());
+    if (m_d3d11Options.shaderDumpPath.empty())
+      m_shaderModules.Prewarm(m_dxbcOptions, float(m_d3d11Options.maxTessFactor));
   }
   
   
@@ -722,7 +724,7 @@ namespace dxvk {
           attrCount, attrList.data(),
           bindCount, bindList.data()));
       if (m_d3d11Options.shaderDumpPath.empty())
-        m_shaderModules.PrefetchVertexShader(m_dxbcOptions,
+        m_shaderModules.PrefetchShader(m_dxbcOptions, float(m_d3d11Options.maxTessFactor),
           pShaderBytecodeWithInputSignature, BytecodeLength);
       return S_OK;
     } catch (const DxvkError& e) {
@@ -2003,6 +2005,8 @@ namespace dxvk {
      && !m_dxvkDevice->properties().extConservativeRasterization.fullyCoveredFragmentShaderInputVariable)
       return E_INVALIDARG;
 
+    if (!pModuleInfo->xfb && m_d3d11Options.shaderDumpPath.empty())
+      m_shaderModules.Remember(ShaderKey, pShaderBytecode, BytecodeLength);
     *pShaderModule = std::move(commonShader);
     return S_OK;
   }

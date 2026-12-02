@@ -31,6 +31,7 @@ namespace dxvk {
     }
 
     if (prefetched != nullptr) {
+      Logger::debug(str::format("DXVK Opt7 Async4 DXBC prewarm hit: ", name));
       m_shader = std::move(prefetched);
     } else {
       // Error out if the shader is invalid
@@ -92,47 +93,94 @@ namespace dxvk {
   }
 
 
-  void D3D11ShaderModuleSet::PrefetchVertexShader(
-    const DxbcOptions& options, const void* bytecode, size_t length) noexcept {
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+  static DxvkShaderHistory<DxvkShaderKey>& dxbcHistory() {
+    static DxvkShaderHistory<DxvkShaderKey> history;
+    return history;
+  }
+  static bool dxbcPrewarmEnabled() {
+    static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") != "0";
+    return enabled;
+  }
+#endif
+
+  void D3D11ShaderModuleSet::TranslatePrefetch(const DxbcOptions& options,
+    float maxTessFactor, const DxvkShaderKey& key, const void* bytecode, size_t length) {
+    {
+      std::lock_guard<dxvk::mutex> lock(m_mutex);
+      if (m_modules.find(key) != m_modules.end() || m_prefetchedShaders.find(key) != m_prefetchedShaders.end()
+          || m_prefetchedShaders.size() >= DxvkShaderHistory<DxvkShaderKey>::WarmCount)
+        return;
+    }
+    DxbcReader reader(static_cast<const char*>(bytecode), length);
+    DxbcModule module(reader);
+    const auto program = module.programInfo();
+    if (!program || program->shaderStage() != key.type()) return;
+    DxbcTessInfo tess{maxTessFactor};
+    DxbcModuleInfo info{options, nullptr, nullptr};
+    if (key.type() == VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT && maxTessFactor >= 8.0f)
+      info.tess = &tess;
+    auto shader = module.compile(info, key.toString());
+    shader->setShaderKey(key);
+    // GPU resources and feature checks are still handled by CreateShaderModule.
+    std::lock_guard<dxvk::mutex> lock(m_mutex);
+    if (m_modules.find(key) == m_modules.end() &&
+        m_prefetchedShaders.size() < DxvkShaderHistory<DxvkShaderKey>::WarmCount)
+      m_prefetchedShaders.emplace(key, std::move(shader));
+  }
+
+  void D3D11ShaderModuleSet::PrefetchShader(const DxbcOptions& options,
+    float maxTessFactor, const void* bytecode, size_t length) noexcept {
 #if defined(__arm64ec__) || defined(_M_ARM64EC)
     try {
-      static const bool enabled = env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") != "0";
-      if (!enabled || !bytecode || length < 256 || length > (1u << 20))
-        return;
-      const DxvkShaderKey key(VK_SHADER_STAGE_VERTEX_BIT, Sha1Hash::compute(bytecode, length));
-      {
-        std::lock_guard lock(m_mutex);
-        if (m_modules.find(key) != m_modules.end() ||
-            (m_prefetchedShader != nullptr && m_prefetchedShader->getShaderKey().eq(key)))
-          return;
-      }
-      // The application owns the bytecode only for the duration of the API call.
+      if (!dxbcPrewarmEnabled() || !bytecode || length < 256 || length > (1u << 18)) return;
       std::vector<char> owned(length);
       std::memcpy(owned.data(), bytecode, length);
-      m_prefetchWorker.request([this, key, options, owned = std::move(owned)] {
+      m_prefetchWorker.request([this, options, maxTessFactor, owned = std::move(owned)] {
         DxbcReader reader(owned.data(), owned.size());
         DxbcModule module(reader);
         const auto program = module.programInfo();
-        // Input layouts may contain a signature alone, or a non-VS shader.
-        if (!program || program->type() != DxbcProgramType::VertexShader)
-          return;
-        DxbcModuleInfo info = { options, nullptr, nullptr };
-        auto shader = module.compile(info, key.toString());
-        shader->setShaderKey(key);
-        // No device calls, buffer allocations or pipeline registrations here.
-        std::lock_guard lock(m_mutex);
-        if (m_modules.find(key) == m_modules.end())
-          m_prefetchedShader = std::move(shader);
+        if (!program) return;
+        const DxvkShaderKey key(program->shaderStage(), Sha1Hash::compute(owned.data(), owned.size()));
+        TranslatePrefetch(options, maxTessFactor, key, owned.data(), owned.size());
       });
-    } catch (...) {
-      // Speculation must not change the result of CreateInputLayout.
-    }
+    } catch (...) { }
 #else
-    (void)options; (void)bytecode; (void)length;
+    (void)options; (void)maxTessFactor; (void)bytecode; (void)length;
 #endif
   }
-  
-  
+
+  void D3D11ShaderModuleSet::Remember(const DxvkShaderKey& key,
+    const void* bytecode, size_t length) noexcept {
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    try { if (dxbcPrewarmEnabled()) dxbcHistory().remember(key, bytecode, length); }
+    catch (...) { }
+#else
+    (void)key; (void)bytecode; (void)length;
+#endif
+  }
+
+  void D3D11ShaderModuleSet::Prewarm(const DxbcOptions& options, float maxTessFactor) noexcept {
+#if defined(__arm64ec__) || defined(_M_ARM64EC)
+    try {
+      if (!dxbcPrewarmEnabled()) return;
+      auto records = dxbcHistory().recent();
+      if (records.empty()) return;
+      m_prefetchWorker.request([this, options, maxTessFactor, records = std::move(records)] {
+        for (const auto& record : records) {
+          if (m_prefetchWorker.stopping()) break;
+          try {
+            TranslatePrefetch(options, maxTessFactor, record->key, record->words.data(), record->size());
+          } catch (...) { }
+        }
+      });
+    } catch (...) { }
+#else
+    (void)options; (void)maxTessFactor;
+#endif
+  }
+
+
   HRESULT D3D11ShaderModuleSet::GetShaderModule(
           D3D11Device*        pDevice,
     const DxvkShaderKey*      pShaderKey,
@@ -149,11 +197,12 @@ namespace dxvk {
         *pShader = entry->second;
         return S_OK;
       }
-      if (!pDxbcModuleInfo->tess && !pDxbcModuleInfo->xfb
-          && pDevice->GetOptions()->shaderDumpPath.empty()
-          && m_prefetchedShader != nullptr
-          && m_prefetchedShader->getShaderKey().eq(*pShaderKey))
-        prefetched = std::exchange(m_prefetchedShader, Rc<DxvkShader>());
+      auto warm = m_prefetchedShaders.find(*pShaderKey);
+      if (!pDxbcModuleInfo->xfb && pDevice->GetOptions()->shaderDumpPath.empty()
+          && warm != m_prefetchedShaders.end()) {
+        prefetched = std::move(warm->second);
+        m_prefetchedShaders.erase(warm);
+      }
     }
     
     // This shader has not been compiled yet, so we have to create a
@@ -174,8 +223,7 @@ namespace dxvk {
     { std::unique_lock<dxvk::mutex> lock(m_mutex);
       
       auto status = m_modules.insert({ *pShaderKey, module });
-      if (m_prefetchedShader != nullptr && m_prefetchedShader->getShaderKey().eq(*pShaderKey))
-        m_prefetchedShader = nullptr;
+      m_prefetchedShaders.erase(*pShaderKey);
       if (!status.second) {
         *pShader = status.first->second;
         return S_OK;

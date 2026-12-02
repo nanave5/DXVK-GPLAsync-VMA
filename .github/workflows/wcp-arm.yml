@@ -1,4 +1,4 @@
-name: DXVK WCP (Opt7 Async3 ARM)
+name: DXVK WCP (Opt7 Async4 ARM)
 on:
   push:
     branches: [main]
@@ -49,7 +49,7 @@ jobs:
         run: bash tools/opt5-arm/build.sh . '${{ matrix.mode }}'
       - uses: actions/upload-artifact@v4
         with:
-          name: DXVK-Opt7-Async3-${{ matrix.mode }}-WCP
+          name: DXVK-Opt7-Async4-${{ matrix.mode }}-WCP
           path: ${{ runner.temp }}/dxvk-wcp/*.wcp
           if-no-files-found: error
       - name: Build Opt7 experimental x86 to ARM64EC D3D9 rendering bridge

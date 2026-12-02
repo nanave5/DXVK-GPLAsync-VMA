@@ -33,7 +33,9 @@ namespace dxvk {
 #endif
     Logger::info("DXVK Opt6 NEON: " DXVK_OPT6_NEON_STATUS);
 #if defined(__arm64ec__) || defined(_M_ARM64EC)
-    Logger::info(str::format("DXVK Opt7 Async3 speculative DXBC: ",
+    Logger::info(str::format("DXVK Opt7 Async4 DXSO device prewarm: ",
+      env::getEnvVar("DXVK_OPT7_ASYNC_DXSO") == "0" ? "disabled" : "enabled"));
+    Logger::info(str::format("DXVK Opt7 Async4 speculative DXBC: ",
       env::getEnvVar("DXVK_OPT7_ASYNC_DXBC") == "0" ? "disabled" : "enabled"));
     Logger::info(str::format("DXVK Opt7 Async3 descriptor sets: ",
       env::getEnvVar("DXVK_OPT7_ASYNC_DESCRIPTORS") == "0" ||

@@ -27,6 +27,11 @@ namespace dxvk {
       return true;
     }
 
+    bool stopping() {
+      std::lock_guard<dxvk::mutex> lock(m_mutex);
+      return m_stopped;
+    }
+
     void stop() {
       if (this_thread::isInModuleDetachment()) {
         // Windows has already stopped the other threads on process exit.

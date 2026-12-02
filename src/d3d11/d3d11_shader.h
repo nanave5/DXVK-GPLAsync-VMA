@@ -6,6 +6,7 @@
 #include "../dxbc/dxbc_module.h"
 #include "../dxvk/dxvk_device.h"
 #include "../dxvk/dxvk_prewarm.h"
+#include "../dxvk/dxvk_shader_history.h"
 
 #include "../d3d10/d3d10_shader.h"
 
@@ -183,9 +184,11 @@ namespace dxvk {
     D3D11ShaderModuleSet();
     ~D3D11ShaderModuleSet();
 
-    // The input-layout API can see the complete VS before CreateVertexShader.
-    void PrefetchVertexShader(const DxbcOptions& options,
+    // Only standard stages; XFB variants carry per-call declarations.
+    void PrefetchShader(const DxbcOptions& options, float maxTessFactor,
       const void* bytecode, size_t length) noexcept;
+    void Prewarm(const DxbcOptions& options, float maxTessFactor) noexcept;
+    void Remember(const DxvkShaderKey& key, const void* bytecode, size_t length) noexcept;
     
     HRESULT GetShaderModule(
             D3D11Device*        pDevice,
@@ -204,8 +207,10 @@ namespace dxvk {
       D3D11CommonShader,
       DxvkHash, DxvkEq> m_modules;
 
-    // At most one completed speculative result and one in-flight job.
-    Rc<DxvkShader> m_prefetchedShader;
+    void TranslatePrefetch(const DxbcOptions& options, float maxTessFactor,
+      const DxvkShaderKey& key, const void* bytecode, size_t length);
+    // Bounded results, owned by the current device and its options.
+    std::unordered_map<DxvkShaderKey, Rc<DxvkShader>, DxvkHash, DxvkEq> m_prefetchedShaders;
     DxvkPrewarmWorker m_prefetchWorker;
     
   };
