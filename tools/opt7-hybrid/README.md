@@ -1,65 +1,59 @@
-# Opt7 Hybrid strict — Stage 2 (experimental, NOT a game WCP)
+# Opt7 Hybrid strict — Stage 3 (experimental, NOT a game WCP)
 
-The x86 frontend talks to a separate ARM64EC worker using version 2 of the
-wire protocol. The worker loads the actual Opt6 ARM64EC D3D9 DLL, verifies its
-CHPE metadata, and executes its D3D9 methods. There is no local DXVK x86 or
-Wine builtin D3D9 fallback. The standard Opt6 WCPs remain separate artifacts.
+The x86 D3D9 frontend sends requests to a separate ARM64EC worker, which loads
+and verifies the actual Opt6 ARM64EC DXVK DLL (CHPE metadata). The standard
+Opt6 WCPs remain separate. There is no DXVK x86 or Wine D3D9 fallback. Missing
+or incompatible backend, IPC failures and unsupported methods fail explicitly.
 
-## Implemented source paths
+## Stage 3 additions
 
-- Adapter enumeration and caps, one windowed D3D9 device per IDirect3D9 object,
-  Reset, Present, Clear, BeginScene, EndScene, common fixed-function state,
-  transforms, viewport, FVF and primitive draws (including UP and indexed
-  vertex/index-buffer draws).
-- Remote IDs and local COM proxies for vertex/index buffers, 2D textures and
-  SM2/SM3 vertex/pixel shaders. Shader constants F/I/B setters.
-- Buffer writes and full-mip 2D texture writes are staged locally and copied
-  to a native lock at Unlock/UnlockRect. Supported formats are enumerated in
-  textureLayout; row pitch is converted on the native side, including DXT1-5.
-  Lock readback, nonblocking locks and partial texture rectangles are rejected.
-  Staging is write-only: callers must write the entire locked region; native
-  lock errors are reported at Unlock. Shared handles are not supported.
-- Resource IDs, object type checks, local lifetime references to device and
-  parent, bounded request payloads (16 MiB), versioned fixed-width structures.
-- A worker-owned child window avoids cross-process DXVK window subclassing.
-  Cross-process Win32 child windows and WSI under Wine/Android are NOT tested.
-  The worker pumps its window messages; the frontend pumps sent messages while
-  waiting for replies and rejects reentrant RPC on the same thread.
+- Version 3 of the wire protocol requires a 16 MiB anonymous shared memory
+  mapping inherited by the worker. Request headers and responses still travel
+  over the pipes, but bulk data no longer does. The frontend serializes calls
+  and copies data into/out of this slot; the worker consumes the mapped view.
+  This is not zero-copy GPU memory, batching, or asynchronous command processing.
+- Render targets, depth/stencil, offscreen surfaces, back buffers, texture-level
+  surfaces, render-target binding, ColorFill, StretchRect, UpdateSurface,
+  GetRenderTargetData and front-buffer data calls.
+- Full-surface locks and readback; native surface, volume and buffer locks are
+  retained until matching unlock. Staging copies use checked row/slice pitch.
+  One full-level lock per texture proxy; full-region buffer locks. Supported
+  pixel layouts are explicitly bounded by 16 MiB. Partial texture rectangles
+  and volume boxes, shared handles and DC access are not implemented.
+- Cube and volume textures, face/level proxies, full-mip lock/write/read and
+  texture binding/update. Additional common floating-point texture formats.
+- Vertex declarations, state block creation/capture/apply and recording,
+  GPU queries (preserving S_FALSE for pending queries), shader constant getters,
+  indexed UP drawing with MinVertexIndex=0, and windowed swapchain proxies for
+  the worker's child window. Stage 2's ordinary draw and shader paths remain.
+- Smoke test adds exact pixel readback from a 16x16 native render target,
+  backbuffer, declaration, state block, optional event query and 30 frames.
 
-## Important limitations
+## Limitations / remaining work
 
-Not a full D3D9 implementation. Unsupported entry points return E_NOTIMPL (or
-log unsupported where the API has no HRESULT). In particular: standalone and
-texture-level surfaces, render targets, swapchain proxies, readback, queries,
-state blocks, vertex declarations, resource getters, shader model 1, most
-D3D9Ex functions, fullscreen/exclusive mode, shared resources, D3D8/10/11,
-input/focus/window transitions, and full COM identity semantics are incomplete.
-The worker supports only one active device per adapter bridge. An app that
-needs unsupported methods will fail, not silently use an x86 backend. There
-is no direct WoW64 in-process thunk. Synchronous IPC and polling per draw can
-be very expensive; no performance improvement is claimed. The write side of
-the anonymous pipe is blocking. A stuck worker can still block a large write.
+This is still an experimental subset, not a completed D3D9 runtime. Full COM
+identity across getter calls, GetContainer, private data and several resource
+getters, SM1, partial locks, multi-window and fullscreen/exclusive mode,
+multiple devices, D3D9Ex and D3D8/10/11/DXGI are incomplete or absent. Calls to
+unsupported APIs do not fall back. The worker owns one render child window;
+Wine/FEX window integration and actual Vulkan WSI are unverified. Large or
+unsupported layouts are rejected. The 16 MiB mapping is per bridge, not per
+resource; separate frontend staging is retained for application lock pointers.
+Draw/state calls remain synchronous, and IPC cost may negate native gains.
+Batching/async need explicit ordering and error semantics before enabling them.
+No gameplay, performance, or full Windows compilation claim is made.
 
-## Build
+## Build and runtime test
 
-Run `bash tools/opt7-hybrid/build.sh /path/to/Opt6/ARM64EC/d3d9.dll output` with
-the same LLVM-MinGW toolchain as Opt6. CI builds a separate Stage2 experimental
-artifact (NOT WCP) and tests portable protocol helpers. Both the worker and
-backend must be ARM64EC; frontend and smoke program are x86. No binaries from
-a different fork are substituted. Do not install the frontend in a game prefix.
+Run `bash tools/opt7-hybrid/build.sh /path/to/Opt6/ARM64EC/d3d9.dll output`
+with the LLVM-MinGW toolchain used by Opt6. CI emits a separate experimental
+artifact, not a WCP. Keep the EXEs and DLLs together in an isolated directory.
+With compatible ARM64EC Wine/FEX, run `wine opt7-test.exe`. Verify the native
+DXVK log, exact pixel test and visible triangle. Rename the worker or backend
+DLL and run `wine opt7-test.exe --missing` to test fail-closed startup. Restore
+it before the regular test. No x86 backend is bundled. Do not install this
+bridge as a production WCP.
 
-## Runtime validation on compatible ARM64 Wine/FEX
-
-Keep the generated EXEs and DLLs together. In an isolated test directory, run
-`wine opt7-test.exe`. It explicitly loads the sibling frontend and exercises
-adapter enumeration, device creation, texture upload, vertex/index-buffer
-upload, fixed-function triangle draws and 30 Present calls. HRESULT success is
-not proof of visible pixels: visually check the triangle and inspect native
-DXVK logs. The program reports the first failing stage and exits nonzero.
-Rename `dxvk-opt7-worker.exe` or `dxvk-opt7-arm64ec.dll` and run
-`wine opt7-test.exe --missing` to check fail-closed startup. Restore the file
-before normal testing. No WCP is emitted for this experiment.
-
-Portable protocol, shader-token length, texture layout and PE architecture
-checks are covered by test.cpp. Full Windows cross-compilation and runtime
-rendering remain to be verified; no assertion of game compatibility is made.
+`test.cpp` exercises the portable wire ABI, bounds, shader token lengths,
+texture layouts, indexed payload arithmetic and PE/CHPE rejection. It does not
+exercise Win32 IPC, the COM implementation or actual GPU execution.

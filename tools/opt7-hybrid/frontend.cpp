@@ -20,7 +20,8 @@ static constexpr DWORD Timeout=30000;
 static_assert(sizeof(D3DDISPLAYMODE)==16 && sizeof(D3DCAPS9)==304);
 struct Handle { HANDLE h=nullptr; ~Handle(){ if(h&&h!=INVALID_HANDLE_VALUE) CloseHandle(h); } Handle()=default; Handle(const Handle&)=delete; Handle& operator=(const Handle&)=delete; };
 class Bridge {
-  Handle to, from, process;
+  Handle to, from, process, mapping;
+  struct View { uint8_t* p=nullptr; ~View(){if(p)UnmapViewOfFile(p);} } shared;
   uint32_t serial=0; bool alive=false;
   std::mutex mutex;
   void fail() { alive=false; OutputDebugStringA("DXVK Opt7: ARM64EC backend unavailable; no fallback\n"); if(process.h && WaitForSingleObject(process.h,0)==WAIT_TIMEOUT) TerminateProcess(process.h,1); }
@@ -37,15 +38,17 @@ public:
     wchar_t path[32768]; DWORD n=GetModuleFileNameW(self,path,32768); if(!n||n>=32768) return false;
     std::wstring exe(path,n); auto pos=exe.find_last_of(L"\\/"); if(pos==std::wstring::npos) return false; exe.resize(pos+1); exe+=L"dxvk-opt7-worker.exe";
     SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE}; Handle childIn,childOut,childErr;
+    mapping.h=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,MaxPayload,nullptr);
+    if(!mapping.h)return false;shared.p=static_cast<uint8_t*>(MapViewOfFile(mapping.h,FILE_MAP_ALL_ACCESS,0,0,MaxPayload));if(!shared.p)return false;
     if(!CreatePipe(&childIn.h,&to.h,&sa,4096)||!CreatePipe(&from.h,&childOut.h,&sa,4096)) return false;
     if(!SetHandleInformation(to.h,HANDLE_FLAG_INHERIT,0)||!SetHandleInformation(from.h,HANDLE_FLAG_INHERIT,0)) return false;
     childErr.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&sa,OPEN_EXISTING,0,nullptr); if(childErr.h==INVALID_HANDLE_VALUE) return false;
     SIZE_T bytes=0; InitializeProcThreadAttributeList(nullptr,1,0,&bytes); if(!bytes) return false;
     auto* list=static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(),0,bytes)); if(!list) return false;
     if(!InitializeProcThreadAttributeList(list,1,0,&bytes)){HeapFree(GetProcessHeap(),0,list);return false;}
-    HANDLE inherit[]={childIn.h,childOut.h,childErr.h};
+    HANDLE inherit[]={childIn.h,childOut.h,childErr.h,mapping.h};
     STARTUPINFOEXW si{}; si.StartupInfo.cb=sizeof(si); si.StartupInfo.dwFlags=STARTF_USESTDHANDLES; si.StartupInfo.hStdInput=childIn.h; si.StartupInfo.hStdOutput=childOut.h; si.StartupInfo.hStdError=childErr.h; si.lpAttributeList=list;
-    PROCESS_INFORMATION pi{}; std::wstring cmd=L"\""+exe+L"\"";
+    PROCESS_INFORMATION pi{}; std::wstring cmd=L"\""+exe+L"\" "+std::to_wstring(uintptr_t(mapping.h));
     bool ok=UpdateProcThreadAttribute(list,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,inherit,sizeof(inherit),nullptr,nullptr) && CreateProcessW(exe.c_str(),cmd.data(),nullptr,nullptr,TRUE,EXTENDED_STARTUPINFO_PRESENT|CREATE_NO_WINDOW,nullptr,nullptr,&si.StartupInfo,&pi);
     DeleteProcThreadAttributeList(list); HeapFree(GetProcessHeap(),0,list);
     if(!ok) return false; process.h=pi.hProcess; CloseHandle(pi.hThread);
@@ -54,12 +57,14 @@ public:
     if(FAILED(call(Hello,{},r))||!get(r,machine)||machine!=0xa641) { fail(); return false; }
     OutputDebugStringA("DXVK Opt7: ARM64EC D3D9 adapter bridge connected\n"); return true;
   }
-  HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r,const void* payload=nullptr,uint64_t bytes=0) {
+  HRESULT call(Op op,std::initializer_list<uint32_t> args,Response& r,const void* payload=nullptr,uint64_t bytes=0,void* readback=nullptr,uint32_t readBytes=0) {
     static thread_local bool inRpc=false; if(inRpc)return D3DERR_INVALIDCALL;
     struct Guard{bool& v;explicit Guard(bool& b):v(b){v=true;}~Guard(){v=false;}} guard(inRpc);
-    std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>8||serial==UINT32_MAX||!payloadSize(bytes)||(bytes&&!payload)) return E_FAIL;
+    std::lock_guard<std::mutex> lock(mutex); if(!alive||args.size()>8||serial==UINT32_MAX||!payloadSize(bytes)||(bytes&&!payload)||!payloadSize(readBytes)||(readBytes&&!readback)||(bytes&&readBytes)) return E_FAIL;
     Request q; q.op=op; q.serial=++serial; q.bytes=uint32_t(bytes); unsigned i=0; for(auto a:args) q.args[i++]=a;
-    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||(bytes&&(!WriteFile(to.h,payload,DWORD(bytes),&sent,nullptr)||sent!=bytes))||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
+    if(bytes)std::memcpy(shared.p,payload,size_t(bytes));
+    DWORD sent=0; if(!WriteFile(to.h,&q,sizeof(q),&sent,nullptr)||sent!=sizeof(q)||!receive(&r,sizeof(r))||!valid(q,r)) {fail(); return E_FAIL;}
+    if(readBytes&&HRESULT(r.status)==S_OK){uint32_t actual=0;if(!get(r,actual)||actual!=readBytes){fail();return E_FAIL;}std::memcpy(readback,shared.p,readBytes);}
     return HRESULT(r.status);
   }
   HRESULT data(Op op,std::initializer_list<uint32_t> args,const void* p,uint64_t n) { Response r;return call(op,args,r,p,n); }

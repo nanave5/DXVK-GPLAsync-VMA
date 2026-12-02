@@ -7,6 +7,35 @@ struct Vertex {float x,y,z,rhw;DWORD color;};
 static LRESULT CALLBACK wndproc(HWND h,UINT msg,WPARAM w,LPARAM l){return DefWindowProcW(h,msg,w,l);}
 static void pump(){MSG msg;while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)){TranslateMessage(&msg);DispatchMessageW(&msg);}}
 static bool ok(HRESULT hr,const char* stage){if(FAILED(hr)){std::printf("FAIL: %s = 0x%08lx\n",stage,(unsigned long)hr);return false;}return true;}
+// Verify exact pixel readback through a native render target and shared memory.
+static bool testResources(IDirect3DDevice9* d){
+  IDirect3DSurface9 *target=nullptr,*readback=nullptr;IDirect3DStateBlock9* block=nullptr;
+  IDirect3DVertexDeclaration9* decl=nullptr;IDirect3DQuery9* query=nullptr;
+  IDirect3DSwapChain9* chain=nullptr;IDirect3DSurface9* back=nullptr;bool result=false;
+  do{
+    if(!ok(d->GetSwapChain(0,&chain),"GetSwapChain")||!chain||!ok(chain->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&back),"GetBackBuffer")||!back)break;
+    D3DSURFACE_DESC desc{};if(!ok(back->GetDesc(&desc),"Backbuffer desc")||!desc.Width||!desc.Height)break;
+    if(!ok(d->CreateRenderTarget(16,16,D3DFMT_A8R8G8B8,D3DMULTISAMPLE_NONE,0,FALSE,&target,nullptr),"CreateRenderTarget")||!target)break;
+    if(!ok(d->CreateOffscreenPlainSurface(16,16,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&readback,nullptr),"CreateOffscreenPlainSurface")||!readback)break;
+    constexpr DWORD color=0xff1256ab;
+    if(!ok(d->ColorFill(target,nullptr,color),"ColorFill")||!ok(d->GetRenderTargetData(target,readback),"GetRenderTargetData"))break;
+    D3DLOCKED_RECT lock{};if(!ok(readback->LockRect(&lock,nullptr,D3DLOCK_READONLY),"Read-only surface LockRect"))break;
+    bool equal=lock.pBits&&lock.Pitch>=64;if(equal)for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++){DWORD value;std::memcpy(&value,static_cast<const char*>(lock.pBits)+y*lock.Pitch+4*x,4);if(value!=color)equal=false;}
+    if(!ok(readback->UnlockRect(),"Readback Unlock")||!equal){std::puts("FAIL: pixel comparison");break;}
+    D3DVERTEXELEMENT9 elements[]={{0,0,D3DDECLTYPE_FLOAT3,D3DDECLMETHOD_DEFAULT,D3DDECLUSAGE_POSITION,0},D3DDECL_END()};
+    if(!ok(d->CreateVertexDeclaration(elements,&decl),"CreateVertexDeclaration")||!decl)break;
+    UINT n=0;if(!ok(decl->GetDeclaration(nullptr,&n),"GetDeclaration count")||n!=2)break;
+    D3DVERTEXELEMENT9 actual[2]{};if(!ok(decl->GetDeclaration(actual,&n),"GetDeclaration")||std::memcmp(elements,actual,sizeof(elements)))break;
+    if(!ok(d->CreateStateBlock(D3DSBT_ALL,&block),"CreateStateBlock")||!block||!ok(block->Capture(),"Capture state")||!ok(block->Apply(),"Apply state"))break;
+    if(SUCCEEDED(d->CreateQuery(D3DQUERYTYPE_EVENT,nullptr))){
+      if(!ok(d->CreateQuery(D3DQUERYTYPE_EVENT,&query),"CreateQuery")||!query||!ok(query->Issue(D3DISSUE_END),"Issue event"))break;
+      BOOL done=FALSE;HRESULT hr=S_FALSE;for(unsigned i=0;i<200&&hr==S_FALSE;i++){hr=query->GetData(&done,sizeof(done),D3DGETDATA_FLUSH);if(hr==S_FALSE)Sleep(5);}if(hr!=S_OK||!done){std::puts("FAIL: query did not complete");break;}
+    }
+    result=true;
+  }while(false);
+  if(query)query->Release();if(block)block->Release();if(decl)decl->Release();if(readback)readback->Release();if(target)target->Release();if(back)back->Release();if(chain)chain->Release();
+  if(result)std::puts("PASS: native surface pixel readback, declaration and state block");return result;
+}
 static int render(IDirect3D9* api){
   WNDCLASSW wc{};wc.lpfnWndProc=wndproc;wc.hInstance=GetModuleHandleW(nullptr);wc.lpszClassName=L"Opt7Smoke";if(!RegisterClassW(&wc))return 10;
   HWND win=CreateWindowExW(0,wc.lpszClassName,L"Opt7 ARM64EC rendering test",WS_OVERLAPPEDWINDOW|WS_VISIBLE,CW_USEDEFAULT,CW_USEDEFAULT,640,480,nullptr,nullptr,wc.hInstance,nullptr);if(!win)return 11;pump();
@@ -16,6 +45,7 @@ static int render(IDirect3D9* api){
   Vertex v[]={{80,80,.5f,1,0xffff0000},{500,100,.5f,1,0xff00ff00},{200,360,.5f,1,0xff0000ff}};const uint16_t indices[]={0,1,2};
   do {
     if(!ok(api->CreateDevice(0,D3DDEVTYPE_HAL,win,D3DCREATE_HARDWARE_VERTEXPROCESSING,&pp,&d),"CreateDevice ARM64EC")||!d){rc=12;break;}
+    if(!testResources(d)){rc=23;break;}
     if(!ok(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE),"SetRenderState")||!ok(d->SetRenderState(D3DRS_LIGHTING,FALSE),"Lighting")||!ok(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE),"SetFVF")){rc=13;break;}
     if(!ok(d->CreateVertexBuffer(sizeof(v),D3DUSAGE_WRITEONLY,D3DFVF_XYZRHW|D3DFVF_DIFFUSE,D3DPOOL_MANAGED,&vb,nullptr),"CreateVertexBuffer")||!ok(vb->Lock(0,sizeof(v),&data,0),"VB Lock")){rc=14;break;}
     std::memcpy(data,v,sizeof(v));if(!ok(vb->Unlock(),"VB Unlock")||!ok(d->SetStreamSource(0,vb,0,sizeof(Vertex)),"SetStreamSource")){rc=15;break;}
